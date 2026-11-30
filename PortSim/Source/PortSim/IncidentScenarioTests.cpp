@@ -81,6 +81,12 @@ bool FIncidentScenarioTest::RunTest(const FString& Parameters)
     Site->AdvanceIncidentScenarios(1);
     TestTrue(TEXT("Controller restart does not repair the independent gantry fault"),
         !Crane->IncidentFaults.Contains(TEXT("restart_controller"))&&Crane->bGantryFault&&Crane->IsEquipmentUnavailable());
+    Site->AdvanceIncidentScenarios(3479);
+    TestTrue(TEXT("The gantry remains isolated just before its 60-minute repair deadline"),
+        Crane->bGantryFault&&Crane->IsEquipmentUnavailable());
+    Site->AdvanceIncidentScenarios(1);
+    TestTrue(TEXT("The gantry automatically returns to service at its repair deadline"),
+        !Crane->bGantryFault&&!Crane->IsEquipmentUnavailable());
     Owner->GetEnvironment()->AdvanceEnvironment(20);TestTrue(TEXT("Rain evolves real surface accumulation"),Owner->GetEnvironment()->GetSurfaceConditions().WaterFilmMm>0);
     World->DestroyWorld(false);return true;
 }
