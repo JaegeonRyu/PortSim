@@ -395,7 +395,7 @@ private:
     void ApplyVesselMotions(float FrameDurationSeconds=0);
     void Dispatch(int32 Lane);
     void ScheduleFleet();
-    bool ParkingDepartureAvailable(int32 Vehicle) const;
+    bool ParkingDepartureAvailable(int32 Vehicle);
     bool CanReleaseParkedStandby(int32 Vehicle) const;
     void ReleaseUnenteredParkingMission(int32 Vehicle);
     void ReassignBlockedParkingVehicles();

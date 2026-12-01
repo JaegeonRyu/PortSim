@@ -295,9 +295,15 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
     if(IncidentRoadBlocked(Goal,Goal+FVector(0,.1,0))) return;
     for(int32 I=0;I<Jobs.Num();++I)
     {
-        if(I==Lane||Jobs[I].Stage!=0||TrafficClock<Jobs[I].DispatchRetryAfter||
-            !Vehicles[I]->CanAcceptWork()||!ParkingDepartureAvailable(I)) continue;
-        Candidates.Emplace(AGVDispatchPolicy::Score(Vehicles[I]->GetActorLocation(),Goal,STS,Vehicles[I]->CompletedJobs,0,I),I);
+        const auto* Candidate=Vehicles[I].Get();
+        if(I==Lane||!Candidate->CanAcceptWork()) continue;
+        const bool AtQuayStandby=NextVehicles[STS]==I && Jobs[I].Stage==8 && Candidate->Speed<=.1f;
+        if(!AtQuayStandby && (Jobs[I].Stage!=0 || TrafficClock<Jobs[I].DispatchRetryAfter ||
+            !ParkingDepartureAvailable(I))) continue;
+        const FVector Position=Candidate->GetActorLocation();
+        const double Cost=AtQuayStandby?FVector::Dist2D(Position,Goal)/AGVDispatchPolicy::CruiseSpeedCmPerSecond:
+            AGVDispatchPolicy::Score(Position,Goal,STS,Candidate->CompletedJobs,0,bDepotParking?I:INDEX_NONE);
+        Candidates.Emplace(Cost,I);
     }
     Candidates.StableSort([](const auto& A,const auto& B){return A.Key<B.Key;});
     for(const auto& Candidate:Candidates)
@@ -308,6 +314,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         const auto PreviousJob=Jobs[Replacement];
         Jobs[Replacement]=Job;
         auto& NewJob=Jobs[Replacement];
+        NewJob.bParkingDeparture=PreviousJob.Stage==0;
         NewJob.bEquipmentWaiting=NewJob.bYardAdmissionSuspended;
         NewJob.IncidentRoadCause=Failed->GetName();
         NewJob.IncidentRerouteStage=NewJob.Stage;
@@ -320,6 +327,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         }
         // Commit only after the replacement has a feasible approach; the
         // cargo, physical pad and yard booking stay with the same transfer.
+        if(NextVehicles[STS]==Replacement) NextVehicles[STS]=INDEX_NONE;
         STSOwners[STS]=Replacement;
         if(Yard.IsValidIndex(Job.Slot))
         {
