@@ -18,9 +18,9 @@ shape references; they are not all treated as photographs of this vessel.
 - The complete exterior rotates 180° around its centreline at X=−1400 cm in the
   authored mesh. The actor root and cargo coordinate frame do not rotate.
 - Accommodation, bridge wings, funnel, lifeboats and antennas form one aft
-  cluster at local Y=+13200 cm. No tall structure intersects a cargo bay.
-- Its closest edge, the bridge roof at local Y=+12250 cm, leaves **240.52 cm**
-  from the nearest 45 ft container after the inherited 210/285 berth scale.
+  cluster at local Y=+14002.47 cm. No tall structure intersects a cargo bay.
+- Its closest edge, the bridge roof at local Y=+13499 cm, leaves **339.35 cm**
+  from the nearest 45 ft container after the inherited 332/285 berth scale.
 - The working deck stays at local Z=200 cm. Existing collision components,
   cargo slots, crane targets, root pivot, sea motion and playback behavior remain.
 
@@ -44,17 +44,17 @@ are separate actors. UE render vertex counts include normal/UV/material splits.
 
 | LOD | Screen-size threshold | UE vertices | Triangles |
 |---|---:|---:|---:|
-| 0 | 1.0 | 3,996 | 2,840 |
-| 1 | 0.22 | 3,046 | 1,846 |
-| 2 | 0.09 | 1,853 | 1,136 |
-| 3 | 0.035 | 1,053 | 624 |
+| 0 | 1.0 | 4,080 | 2,888 |
+| 1 | 0.22 | 3,282 | 1,878 |
+| 2 | 0.09 | 1,910 | 1,156 |
+| 3 | 0.035 | 1,062 | 636 |
 
 The 100/65/40/22% triangle targets preserve the bow curve. LOD3 reduces triangles
 by approximately **78%** from LOD0. Lettering and windows use the atlas rather
 than modeled glyphs or recesses.
 
 The latest detail pass uses the user's **3,000-triangle maximum for the ship
-exterior**, increasing LOD0 from 1,548 to 2,840 triangles. It adds curved-end
+exterior**, increasing LOD0 from 1,548 to 2,888 triangles. It adds curved-end
 sampling, a rounder bulb, chamfered accommodation and bridge edges, bridge
 glazing mullions, enclosed rounded lifeboats, ventilation louvers, bridge and
 stern rails, deck-edge coamings, anchor drums and aft mooring capstans.
@@ -83,7 +83,12 @@ Passed: UE 5.6 Editor build, 13 native tests covering the active HMM mesh and
 direction/centreline, deck/cargo transforms, stowage/input, sea state and checkpoint
 restoration, plus wave-driven STS pickup. Full-model, bow close-up and forced
 LOD3 renders were inspected at the current berth scale; the closed bow and stern
-cluster remain intact at the 624-triangle distant LOD.
+cluster remain intact at the 636-triangle distant LOD.
 
 Earlier CMA and Erasmus source assets remain as archived iterations. They are
 not referenced by the active ship constructor.
+
+Latest team integration (be32b6f): the 332m vessel has 22 bays, 17 rows and
+12 tiers. The aft cluster is compressed longitudinally outside the last 45ft
+box, and full hull beam continues beyond that cargo edge before the bow tapers.
+The hidden legacy bridge collision bounds adopt the team update.

@@ -44,6 +44,9 @@ stations=[(-14680,1350,200),(-14500,1750,200),(-14200,2070,200),(-13700,2200,200
  (10000,2235,200),(11000,2200,200),(12000,2110,200),(12600,2000,200),(13000,1880,280),
  (13400,1680,440),(13800,1430,550),(14200,1120,620),(14500,840,645),(14700,600,660),
  (14850,410,670),(14950,240,678),(15020,80,680)]
+# Keep full beam past the last 45ft box in the team's 22 x 17 cargo grid.
+# Narrowing begins beyond local Y=13250 (154.35m after berth scaling).
+stations=[(13250+(y-10000)*1770/5020 if y>=10000 else y,w,z) for y,w,z in stations]
 # Add curved-end sampling only; the straight cargo sides need no extra edges.
 def curve_midpoint(i):
     a,b=stations[i:i+2];prev=stations[max(0,i-1)];nxt=stations[min(len(stations)-1,i+2)]
@@ -147,6 +150,20 @@ for x in (-1900,-900):
     cylinder('Anchor windlass drum',(x,13450,deck_height(13450)+170),85,110,dark)
     box('Bollard cross head',(x,14050,deck_height(14050)+135),(150,65,25),dark)
     cylinder('Aft mooring capstan',(x,-14200,280),65,160,deck)
+
+# Latest team layout: 332m vessel, 22 bays at 14m pitch. Compact the aft
+# cluster onto the stern deck beyond the last 45ft cargo edge (15385.8cm).
+names=('Stern accommodation','Upper bridge','Bridge glazing','Bridge roof','House side windows','House windows','Integrated stern funnel','Funnel rim','Funnel HMM','Enclosed rescue lifeboat','Davit','Funnel ventilation','Bridge wing rail','Exhaust','Bridge antenna','Radar spar')
+for part in bpy.context.scene.objects:
+    if part.type=='MESH' and part.name.startswith(names):
+        for v in part.data.vertices:
+            world=part.matrix_world @ v.co
+            world.y=-139.5+(world.y+131.01)*.53
+            v.co=part.matrix_world.inverted() @ world
+validation['island_cargo_clearance_cm']=13499*332/285-(14700+1371.6/2)
+validation['house_center_local_y_cm']=14002.47
+validation['house_front_local_y_cm']=13499
+validation['superstructure_bounds_cm']['y']=[13499,14402]
 
 prepare_uvs();bpy.ops.object.select_all(action='SELECT');bpy.context.view_layer.objects.active=hull
 # The FBX Y reflection reverses the outside-view reading direction of surface
