@@ -49,10 +49,12 @@ bool FAdvanceYardBookingTest::RunTest(const FString& Parameters)
         Site->Jobs[I].Cargo=I;Site->Jobs[I].Actor=Box;Site->Jobs[I].Stage=6;
     }
     Site->Jobs[2].Stage=7;Site->Jobs[2].STS=1;
-    TestTrue(TEXT("One standby reserves its entire berth group's quay queue"),Site->HasBerthQueueTraffic(0));
-    TestFalse(TEXT("The current vehicle is ignored when checking its own return"),Site->HasBerthQueueTraffic(0,2));
+    TestFalse(TEXT("Adjacent STS standby does not suppress this STS"),Site->HasBerthQueueTraffic(0));
+    TestTrue(TEXT("An STS retains its own waiting bay"),Site->HasBerthQueueTraffic(1));
+    TestFalse(TEXT("The current vehicle is ignored when checking its own return"),Site->HasBerthQueueTraffic(1,2));
     Site->Jobs[2]=FSiteTransfer();Site->Jobs[2].Stage=8;Site->Jobs[2].STS=1;Site->NextVehicles[1]=2;
-    TestTrue(TEXT("A returned AGV waiting at the quay also occupies the berth queue"),Site->HasBerthQueueTraffic(0));
+    TestFalse(TEXT("Adjacent returned AGV leaves this STS queue available"),Site->HasBerthQueueTraffic(0));
+    TestTrue(TEXT("Returned AGV occupies its own STS bay"),Site->HasBerthQueueTraffic(1));
     Site->Jobs[2]=FSiteTransfer();Site->NextVehicles[1]=INDEX_NONE;
     Site->YardApproachOwners[0]=INDEX_NONE;
     Site->RMGBusy[0]=false;

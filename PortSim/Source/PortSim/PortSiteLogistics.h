@@ -9,7 +9,6 @@
 #include "TrafficSpatialIndex.h"
 #include "IncidentScenarios.h"
 #include "EquipmentPerformance.h"
-#include "AGVThroughputController.h"
 #include "PortSiteLogistics.generated.h"
 
 class FJsonObject;
@@ -79,6 +78,7 @@ struct FSiteTransfer
     FVector RouteStart=FVector::ZeroVector;
     bool bRouteStartValid=false;
     bool bYardReleased=false, bRMGReserved=false, bParkingDeparture=false;
+    bool bDepotStandbyReservation=false, bEarlyRMGReturn=false;
     bool bYardAdvanceBooking=false; // next service only; cannot enter the road to the RMG
     double TrafficWaitSeconds=0, YardWaitSeconds=0, LastRerouteAt=-10;
     double DispatchRetryAfter=0;
@@ -368,7 +368,7 @@ private:
     TArray<int32> STSOwners;
     TArray<int32> NextVehicles;
     TArray<bool> PreparedStarted;
-    FAGVThroughputController AGVThroughputController;
+    TArray<double> NextPrestageEvaluationAt;
     TMap<int32,TArray<FBox>> RoadReservations;
     TMap<int32,int32> RoadReservationEndWaypoint;
     TMap<int32,FVector> TrafficRecoveryTargets;
@@ -409,17 +409,13 @@ private:
     void Dispatch(int32 Lane);
     void ScheduleFleet();
     bool CanRedirectEmptyReturn(int32 Vehicle) const;
-    int32 NearestDispatchVehicle(int32 STS,bool Standby);
+    int32 NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds=nullptr);
     bool ParkingDepartureAvailable(int32 Vehicle) const;
     bool CanReleaseParkedStandby(int32 Vehicle) const;
     void ReleaseUnenteredParkingMission(int32 Vehicle);
     void ReassignBlockedParkingVehicles();
     void AdvanceFleetBatteries(float Dt);
-    bool IsAGVDispatchEnabled(int32 Vehicle) const;
     bool HasBerthQueueTraffic(int32 STS,int32 IgnoreVehicle=INDEX_NONE) const;
-    void ReconcileAGVThroughputFleet();
-    void AdvanceAGVThroughputController(float Dt);
-    bool AGVThroughputWindowInvalid() const;
     FVector ChargingBayPosition(int32 Bay) const;
     void ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue);
     void AssignReturnSTS(int32 Vehicle);
@@ -429,6 +425,7 @@ private:
     FString YardAdmissionReason(int32 Cargo,int32 Vehicle=INDEX_NONE) const;
     bool ReserveYardApproach(int32 Lane,bool AllowAdvanceBooking=false);
     void ReleaseYardApproachIfClear(int32 Lane);
+    bool CanStartEmptyRMGReturn(int32 Lane) const;
     bool YardApproachAvailable(int32 Cargo) const;
     bool YardDispatchReady(int32 Cargo) const;
     bool CanBookNextYardService(int32 Cargo,int32 Vehicle=INDEX_NONE) const;

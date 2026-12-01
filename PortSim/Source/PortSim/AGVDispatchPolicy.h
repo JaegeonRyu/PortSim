@@ -7,6 +7,9 @@ namespace AGVDispatchPolicy
 {
     constexpr double CruiseSpeedCmPerSecond=600.;
     constexpr double FairnessSecondsPerExtraJob=12.;
+    constexpr double ArrivalLeadSeconds=30.,DispatchSpeedCmPerSecond=500.;
+    inline bool ShouldPrestage(double Handover,double Arrival)
+    { return FMath::IsFinite(Handover) && FMath::IsFinite(Arrival) && Handover>=0. && Arrival>=0. && Arrival<MAX_dbl && Arrival+ArrivalLeadSeconds>=Handover; }
 
     // Oldest physically accessible request wins among executable work. A
     // blocked request never prevents a different ready yard/RMG from working.

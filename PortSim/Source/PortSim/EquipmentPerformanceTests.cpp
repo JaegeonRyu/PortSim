@@ -37,9 +37,17 @@ bool FEquipmentPerformanceTest::RunTest(const FString& Parameters)
     K->Fault.Empty();Controller->bAutoPaused=true;Site->AdvanceEquipmentPerformance(50,false);Controller->bAutoPaused=false;
     TestEqual(TEXT("Manual pause never accumulates work"),Site->EquipmentWorkingSeconds.FindRef(K->GetName()),2.);
     Site->IncidentMeasureClock=3600;Site->EquipmentWorkingSeconds.Add(K->GetName(),1800);K->CompletedJobs=30;
+    K->Production.FirstLockAt=0.;K->Production.Clock=K->Production.LastReleaseAt=3600.;
+    K->Production.GrossMoves=30;K->Production.DelaySeconds=K->Production.DelayAtLastRelease=600.;
     const auto Crane=Site->CaptureEquipmentPerformance(K);
     TestEqual(TEXT("Actual work divided by gross observation gives utilization"),Crane->GetNumberField(TEXT("utilization_percent")),50.);
     TestEqual(TEXT("Crane productivity uses operation hours, not active hours"),Crane->GetNumberField(TEXT("crane_containers_per_hour")),30.);
+    TestEqual(TEXT("STS net hours exclude recorded nonoperating delay"),Crane->GetNumberField(TEXT("nmph")),36.);
+    K->bSTS=false;K->Production.OperatingSeconds=1800.;K->Production.RehandleMoves=5;
+    const auto RMG=Site->CaptureEquipmentPerformance(K);
+    TestEqual(TEXT("RMG gross moves use actual operating hours"),RMG->GetNumberField(TEXT("gross_mph")),60.);
+    TestEqual(TEXT("RMG productive moves exclude rehandling"),RMG->GetNumberField(TEXT("productive_mph")),50.);
+    K->bSTS=true;
     Site->Manifest.SetNum(4);Site->ExportCargo.SetNum(1);
     for(int I=0;I<4;++I){auto& C=Site->Manifest[I];C.ID=I;C.STS=C.OriginalSTS=I==3?3:0;C.State=1;}
     Site->ExportCargo[0].STS=Site->ExportCargo[0].OriginalSTS=0;

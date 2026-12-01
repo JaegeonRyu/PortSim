@@ -127,4 +127,5 @@ void APortWorkingCrane::AdvancePickup(float Dt)
         else LockProgress[I]=0;
         CornerLocked[I]=LockProgress[I]>=STSProfile.Pickup.LockTime&&I!=LockFault;
     }
+    RecordProductionLock();
 }

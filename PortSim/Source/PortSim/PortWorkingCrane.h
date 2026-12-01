@@ -4,6 +4,7 @@
 #include "PortEquipmentActor.h"
 #include "STSOperatingProfile.h"
 #include "WeatherFriction.h"
+#include "EquipmentPerformance.h"
 #include "PortWorkingCrane.generated.h"
 
 class USpotLightComponent;
@@ -61,8 +62,13 @@ public:
     double LastJobSeconds=0, LastPausedSeconds=0;
     double JobStageSeconds[8]={}, LastJobStageSeconds[8]={}, CompletedStageSeconds[8]={};
     double JobAGVWaitSeconds=0, CompletedAGVWaitSeconds=0;
+    FPortCraneProduction Production;
+    void RecordProductionLock();
+    void RecordProductionRelease();
+    double EstimatedNextSTSHandoverSeconds() const;
     FSTSObservation Observation;
     void SetDestinationReady(bool Ready);
+    bool IsDestinationReady() const { return bDestinationReady; }
     void SetHandoverVehicle(APortAGVActor* Vehicle);
     bool SetAGVLandingTarget(FVector Target);
     bool IsWaitingForAGV() const;

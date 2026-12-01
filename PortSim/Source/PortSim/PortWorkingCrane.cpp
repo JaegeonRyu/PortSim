@@ -154,6 +154,7 @@ bool APortWorkingCrane::EnsureTransferHeight(float WorldSpreaderZ)
 void APortWorkingCrane::ResetOperation()
 {
     if (!bConfigured) return;
+    Production=FPortCraneProduction();
     for(double& Seconds:CompletedStageSeconds) Seconds=0;
     CompletedAGVWaitSeconds=0;
     FaultType=EPortCraneFault::None; RecoveryStatus.Empty(); bRailSafetyHold=false;
@@ -443,6 +444,13 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
 {
     if (!bConfigured) return;
     SimulationTime+=Dt;
+    if(!bGlobalPaused)
+    {
+        Production.Clock+=Dt;
+        if(Production.FirstLockAt>=0. && (!bEnabled || !Fault.IsEmpty() || bFaultEvacuating || bRailSafetyHold))
+            Production.DelaySeconds+=Dt;
+        if(!bSTS && IsProductivelyWorking()) Production.OperatingSeconds+=Dt;
+    }
     AdvanceFailureRecovery(Dt,bGlobalPaused);
     if(bJobActive) { JobSeconds+=Dt; if(bGlobalPaused || !bEnabled || !Fault.IsEmpty()) PausedSeconds+=Dt; }
     SetOperationPaused(bGlobalPaused || !bEnabled || !Fault.IsEmpty());
@@ -634,6 +642,7 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
         JobAGVWaitSeconds=0;
         if (bExternalJobs) { bJobActive=false; CargoActor=nullptr; Stage=0; StageTime=SettleTime=0; return; }
         SourceSlot=1-SourceSlot; Stage=0; StageTime=SettleTime=0;
+        Production.MoveCounted=false;
         {Pickup=FSTSPickupController();for(double& Progress:LockProgress)Progress=0;}
         return;
     default: Stop(TEXT("Invalid job stage")); return;
@@ -673,6 +682,7 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
         CargoActor->SetLocationOwner(bSTS && (bReverseTransfer || (1-SourceSlot)==0)?ECargoOwner::Ship:ECargoOwner::Yard);
         }
         bCarrying=false;
+        RecordProductionRelease();
     }
     StageHoldTarget=Head+SuspendedOffset;
     ++Stage; StageTime=SettleTime=0;
@@ -816,6 +826,8 @@ bool APortWorkingCrane::AssignCargo(APortContainerActor* Cargo,FVector Source,FV
         { Stop(TEXT("Source/destination outside reference crane working envelope")); return false; }
     }
     ClearSTSState(); HandoverAGV=HandoverVehicle; bReverseTransfer=ReverseTransfer;
+    Production.MoveCounted=false;
+    Production.Rehandle=!bSTS && Cargo->LocationOwner==ECargoOwner::Yard && DestinationSupport;
     // A transfer setting is not a ceiling for high-tier pickup. Raise it
     // before approach, including clearance for the suspended box's bottom.
     if(bSTS && !EnsureTransferHeight(FMath::Max(Source.Z,Destination.Z)+

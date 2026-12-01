@@ -33,6 +33,39 @@ void APortWorkingCrane::SetDestinationReady(bool Ready)
 
 APortAGVActor* APortWorkingCrane::GetHandoverVehicle() const { return HandoverAGV.Get(); }
 
+void APortWorkingCrane::RecordProductionLock()
+{
+    if(!IsBusy() || Stage!=2 || !IsValid(CargoActor)) return;
+    for(bool Locked:CornerLocked) if(!Locked) return;
+    if(Production.FirstLockAt<0.) Production.FirstLockAt=Production.Clock;
+}
+
+void APortWorkingCrane::RecordProductionRelease()
+{
+    if(Production.MoveCounted || !IsValid(CargoActor)) return;
+    Production.MoveCounted=true; ++Production.GrossMoves;
+    if(Production.Rehandle) ++Production.RehandleMoves;
+    Production.LastReleaseAt=Production.Clock;
+    Production.DelayAtLastRelease=Production.DelaySeconds;
+}
+
+double APortWorkingCrane::EstimatedNextSTSHandoverSeconds() const
+{
+    double Phase[8]={6.,40.,15.,5.,40.,35.,2.,2.};
+    if(CompletedJobs>0) for(int32 I=0;I<8;++I) Phase[I]=FMath::Max(0.,CompletedStageSeconds[I]/CompletedJobs);
+    const double Transfer=Phase[4]+Phase[5];
+    if(CompletedJobs>0 && Transfer>0.)
+    {
+        const double Scale=FMath::Max(0.,Transfer-CompletedAGVWaitSeconds/CompletedJobs)/Transfer;
+        Phase[4]*=Scale; Phase[5]*=Scale;
+    }
+    double Seconds=0.;
+    if(IsBusy()) for(int32 I=FMath::Clamp(Stage,0,7);I<8;++I)
+        Seconds+=I==Stage?FMath::Max(0.,Phase[I]-JobStageSeconds[I]):Phase[I];
+    for(int32 I=0;I<=4;++I) Seconds+=Phase[I];
+    return Seconds;
+}
+
 bool APortWorkingCrane::IsProductivelyWorking() const
 {
     if(!bConfigured||!bJobActive||bPaused||!bEnabled||!Fault.IsEmpty()||bRailSafetyHold||bFaultEvacuating||IsWaitingForAGV())return false;

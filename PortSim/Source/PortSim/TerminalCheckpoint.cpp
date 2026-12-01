@@ -141,7 +141,7 @@ void FTerminalCheckpoint::Capture(APortAGVActor& O)
 {
     Values(O.bDriveFault,O.EmergencySettings,O.ActiveEmergencySettings,O.bEmergencyTestOverrides,O.Emergency,
         O.EmergencyWorkerPosition,O.EmergencyDirection,O.DynamicsSettings,O.Dynamics,O.Surface,O.Friction,O.WindVelocity);
-    Values(O.LastCurvaturePerCm,O.BatteryPercent,O.BatteryReturnThresholdPercent,O.bNeedsCharge,O.bCharging,O.VehicleID,O.Speed,O.CompletedJobs,
+    Values(O.LastCurvaturePerCm,O.BatteryPercent,O.bNeedsCharge,O.bCharging,O.VehicleID,O.Speed,O.CompletedJobs,
         O.PayloadKg,O.ActiveDeckOffsetCm,O.DeckCoGOffsetCm,O.Sensors);
     Values(O.EmergencyCargo,O.OriginalEmergencyCoG,O.AppliedEmergencyCoG,O.DisplayedBattery,O.bDisplayedCharging,
         O.FMSAcceptanceCm,O.FMSApproachSpeedLimit,O.SteeringLookAhead,O.bSteeringLookAhead,O.DockingAxis);
@@ -151,7 +151,7 @@ void FTerminalCheckpoint::Capture(APortWorkingCrane& O)
 {
     Values(O.Surface,O.Friction,O.SeatingFrictionDemandN,O.SeatingFrictionCapacityN,O.bSeatingFrictionOK,
         O.LastJobSeconds,O.LastPausedSeconds,O.JobStageSeconds,O.LastJobStageSeconds,O.CompletedStageSeconds,
-        O.JobAGVWaitSeconds,O.CompletedAGVWaitSeconds,O.Observation);
+        O.JobAGVWaitSeconds,O.CompletedAGVWaitSeconds,O.Production,O.Observation);
     Values(O.bEnabled,O.bSTS,O.bCarrying,O.CraneID,O.CompletedJobs,O.Stage,O.Fault,O.FaultType,O.bSensorFault,O.bGantryFault,O.bCoordinatedSTSTravel);
     Values(O.bAutoSensorRecovery,O.SensorRepairMethod,O.SensorRebootSeconds,O.SensorTechnicianRepairSeconds,
         O.SensorSelfCheckSeconds,O.bAllowSensorFaultEvacuation,O.bIndependentTravelSafetyHealthy,O.bFaultEvacuating,
@@ -170,7 +170,7 @@ void FTerminalCheckpoint::Capture(APortWorkingCrane& O)
 
 void FTerminalCheckpoint::Capture(APortSiteLogistics& O)
 {
-    Values(O.AGVThroughputController);
+    Values(O.EquipmentWorkingSeconds,O.BerthPerformance,O.NextPrestageEvaluationAt);
     Values(O.bShipRemainingDirty,O.CachedShipRemaining,O.CachedShipManifestCount);
     Values(O.SourceAccessRevision,O.SourceAccessVersions,O.SourceAccessResults);
     Values(O.DirtyKinematicCargo);
