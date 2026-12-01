@@ -53,7 +53,9 @@ struct FPortIncidentStep
     int32 ResumeStage=INDEX_NONE,ResumeCompleted=0;
     int32 CompletedBefore=0;
     bool Observed=false;
-    bool ExpectShip=false;
+    int32 ArrivalStage=INDEX_NONE, ArrivalTrip=INDEX_NONE;
+    FVector ArrivalGoal=FVector::ZeroVector;
+    bool VerifyArrival=false, VerificationRetried=false;
     TWeakObjectPtr<APortContainerActor> Cargo;
 };
 struct FPortIncidentRun

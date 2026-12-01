@@ -5,6 +5,7 @@
 #include "AGVDispatchPolicy.h"
 #include "AGVApronRoads.h"
 #include "AGVReference.h"
+#include "TerminalReplay.h"
 
 namespace
 {
@@ -125,15 +126,13 @@ bool APortSiteLogistics::StartRoadRoute(int32 Lane)
         if(Zone) RecordIncidentDetour(Lane,*Zone);
         return true;
     }
-    if(!HasIncidentRoadClosure()) return false;
+    if(!HasIncidentRoadClosure())
+    {
+        HoldTransfer(Lane,TEXT("No feasible road route"),true);
+        return false;
+    }
     auto& Vehicle=*Vehicles[Lane];
-    Jobs[Lane].Route.Reset();
-    Jobs[Lane].Waypoint=0;
-    IncidentRouteWaiting.Add(Lane);
-    IncidentNextRouteAttempt.Add(Lane,IncidentClock+5.);
-    Vehicle.bIncidentRoadHold=true;
-    Vehicle.SetFMSHold(true);
-    ReleaseFutureRoadClaims(Vehicle.VehicleID);
+    QueueRoadRecovery(Lane);
     if(Zone)
     {
         Jobs[Lane].IncidentRoadCause=GetNameSafe(Zone->Cause.Get());
@@ -143,6 +142,36 @@ bool APortSiteLogistics::StartRoadRoute(int32 Lane)
             Jobs[Lane].Actor.Get(),Zone->Center,Vehicle.GetActorLocation());
     }
     return true;
+}
+
+void APortSiteLogistics::HoldTransfer(int32 Lane,const FString& Reason,bool Replan)
+{
+    auto& Job=Jobs[Lane];
+    auto* Vehicle=Vehicles[Lane].Get();
+    if(Job.LocalHold!=Reason)
+    {
+        PORTSIM_SIM_LOG(LogTemp,Warning,TEXT("TRANSFER_ISOLATED: V%d trip=%d stage=%d %s"),
+            Vehicle->VehicleID,Job.TripID,Job.Stage,*Reason);
+        RecordRecoveryEvent(TEXT("transfer_isolated"),Vehicle,Vehicle,Vehicle,Job.Actor.Get());
+    }
+    Job.LocalHold=Reason;
+    bIncidentReferenceClean=false;
+    Job.LocalRetryAt=TrafficClock+(Replan?5.:15.);
+    Vehicle->SetFMSHold(true);
+    if(Replan) QueueRoadRecovery(Lane);
+    else ReleaseFutureRoadClaims(Vehicle->VehicleID);
+}
+
+void APortSiteLogistics::QueueRoadRecovery(int32 Lane)
+{
+    auto& Job=Jobs[Lane];
+    auto* Vehicle=Vehicles[Lane].Get();
+    Job.Route.Reset(); Job.Waypoint=0; Job.RoadProgressWaypoint=INDEX_NONE;
+    IncidentRouteWaiting.Add(Lane);
+    IncidentNextRouteAttempt.Add(Lane,IncidentClock+5.);
+    Vehicle->bIncidentRoadHold=true;
+    Vehicle->SetFMSHold(true);
+    ReleaseFutureRoadClaims(Vehicle->VehicleID);
 }
 
 FPortIncidentRoadClosure* APortSiteLogistics::LoadedDepartureIncident(int32 Lane)

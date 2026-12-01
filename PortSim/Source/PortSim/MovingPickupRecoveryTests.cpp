@@ -80,9 +80,10 @@ bool FMovingPickupRecoveryTest::RunTest(const FString& Parameters)
         C->DashboardState()->GetStringField(TEXT("fault_scope"))==TEXT("equipment"));
     C->RepairEquipment();TestTrue(TEXT("Unloaded isolated crane supports explicit repair"),C->Fault.IsEmpty());
     AddExpectedError(TEXT("WORKING_CRANE_1: Injected overload protection"),EAutomationExpectedErrorFlags::Contains,1);
-    AddExpectedError(TEXT("SITE_LOGISTICS_FAIL: Injected overload protection"),EAutomationExpectedErrorFlags::Contains,1);
+    const double BeforeSafetyHold=Site->SimulationTime;
     C->Stop(TEXT("Injected overload protection"));Site->Advance(.05,false);
-    TestTrue(TEXT("Critical safety faults still stop the whole terminal"),!Site->Fault.IsEmpty());
+    TestTrue(TEXT("Safety faults isolate the crane without clearing its interlock"),
+        Site->Fault.IsEmpty() && Site->SimulationTime>BeforeSafetyHold && !C->Fault.IsEmpty() && Cranes[1]->Fault.IsEmpty());
     World->DestroyWorld(false);return true;
 }
 

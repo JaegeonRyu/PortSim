@@ -5,6 +5,37 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 
+void APortWorkingCrane::RecheckSafetyStop()
+{
+    SafetyRetryAt=SimulationTime+15.;
+    if(!bJobActive || !IsValid(CargoActor) || !STSProfile.bReady || bFatalSensorTest ||
+        bSensorFault || bGantryFault || !IncidentFaults.IsEmpty() || !SuspensionState.Fault.IsEmpty()) return;
+
+    // Retry only checks whose physical prerequisites can be observed again.
+    const bool Alignment=Fault.StartsWith(TEXT("AGV alignment recovery timed out"));
+    const bool Clearance=Fault==TEXT("RMG crane collision clearance violated") ||
+        Fault==TEXT("STS transfer corridor remained obstructed");
+    const bool Stack=Fault==TEXT("RMG stack profile invalid or destination height mismatch");
+    const bool Hoist=Fault==TEXT("Loaded hoist interlock: locks/load observation invalid");
+    const bool Occupied=Fault==TEXT("Destination became occupied");
+    const bool StageTimeout=Fault==TEXT("Job stage timed out");
+    const bool Settling=Fault==TEXT("Placed cargo failed physical settling check");
+    if(!Alignment && !Clearance && !Stack && !Hoist && !Occupied && !StageTimeout && !Settling) return;
+
+    SampleSTS(true);
+    if(!Observation.IsFresh(SimulationTime,STSProfile.SensorMaxAge) ||
+        (RetainsLoad() && (!Observation.AllLocked() || Observation.DynamicPayloadEstimateKg()>STSProfile.RatedPayloadKg)) ||
+        (Alignment && !Observation.bAGVAligned) || (Clearance && !Observation.bCraneClear) ||
+        (Stack && !Observation.bStackProfileValid) || (Occupied && !DestinationClear())) return;
+    if(Settling && (FVector::Dist(CargoActor->GetActorLocation(),Slots[1-SourceSlot])>10.f ||
+        (bResumePhysics?PausedVelocity:CargoActor->GetBody()->GetPhysicsLinearVelocity()).Size()>5.f ||
+        CargoActor->GetActorUpVector().Z<.99f)) return;
+
+    Fault.Empty(); FaultType=EPortCraneFault::None;
+    AGVAlignmentWait=0; StageTime=0; SettleTime=0;
+    RecoveryStatus=TEXT("safety_rechecked");
+}
+
 void APortWorkingCrane::SetGantryFailure(bool Failed)
 {
     if(bAppliedGantryFault==Failed && bGantryFault==Failed) return;

@@ -75,8 +75,8 @@ bool APortSiteLogistics::JobHeldByFailure(int32 V) const
     const auto* STS=Equipment.IsValidIndex(YardCraneCount+J.STS)?Equipment[YardCraneCount+J.STS].Get():nullptr;
     // Keep unrelated loaded/returning trips moving. An approaching vehicle
     // may still reach its reserved pad; only the stationary pickup waits.
-    if((J.Stage==1 || J.Stage==10) && ((STS && STS->IsEquipmentUnavailable()) || NeedsSTSPickupRebind(V))) return true;
-    return J.Stage==4 && Equipment.IsValidIndex(J.RMG) && Equipment[J.RMG]->IsEquipmentUnavailable();
+    if((J.Stage==1 || J.Stage==10) && ((STS && STS->IsLocallyUnavailable()) || NeedsSTSPickupRebind(V))) return true;
+    return J.Stage==4 && Equipment.IsValidIndex(J.RMG) && Equipment[J.RMG]->IsLocallyUnavailable();
 }
 
 void APortSiteLogistics::ReleaseDeferredYardLeases()
@@ -117,10 +117,11 @@ void APortSiteLogistics::ManageEquipmentFailures()
     for(int32 I=0;I<Equipment.Num();++I)
     {
         auto* Crane=Equipment[I].Get();
-        if(Crane->IsEquipmentUnavailable())
+        if(Crane->IsLocallyUnavailable())
         {
             const int32 S=I-YardCraneCount;
-            Crane->RecoveryStatus=Crane->IsPickupUnavailable()?TEXT("pickup_alignment_isolated"):
+            Crane->RecoveryStatus=Crane->FaultType==EPortCraneFault::Safety?TEXT("local_safety_hold"):
+                Crane->IsPickupUnavailable()?TEXT("pickup_alignment_isolated"):
                 Crane->bGantryFault?TEXT("gantry_blocked_repair_required"):
                 Crane->bFaultEvacuating?TEXT("evacuating_with_independent_safety"):
                 Crane->bFaultEvacuationComplete?TEXT("relocated_wait_repair"):Crane->RetainsLoad()?TEXT("load_retained_repair_required"):
@@ -130,7 +131,7 @@ void APortSiteLogistics::ManageEquipmentFailures()
                 IsolatedEquipment.Add(I); ++EquipmentFaultEvents;
                 RecordRecoveryEvent(TEXT("fault"),Crane,Crane,Crane);
                 PORTSIM_SIM_LOG(LogTemp,Display,TEXT("EQUIPMENT_SENSOR_ISOLATED: crane=%d retained=%d terminal_continues=1 gantry_fault=%d"),Crane->CraneID,Crane->RetainsLoad(),Crane->bGantryFault);
-                if(!Crane->RetainsLoad() && Crane->IsBusy())
+                if(Crane->IsEquipmentUnavailable() && !Crane->RetainsLoad() && Crane->IsBusy())
                 {
                     // Abort only an unlatched, supported pickup. Released loads
                     // awaiting settling and retained loads stay with their job.
@@ -162,13 +163,13 @@ void APortSiteLogistics::ManageEquipmentFailures()
         auto& J=Jobs[V];
         if(IsLoadedRecoveryVehicle(V)) continue;
         J.bEquipmentWaiting=NeedsSTSPickupRebind(V) || (Equipment.IsValidIndex(YardCraneCount+J.STS) &&
-            Equipment[YardCraneCount+J.STS]->IsEquipmentUnavailable() && (J.Stage==6 || J.Stage==1 || J.Stage==10)) ||
-            (Equipment.IsValidIndex(J.RMG) && Equipment[J.RMG]->IsEquipmentUnavailable() && J.Stage>=2 && J.Stage<=9);
+            Equipment[YardCraneCount+J.STS]->IsLocallyUnavailable() && (J.Stage==6 || J.Stage==1 || J.Stage==10)) ||
+            (Equipment.IsValidIndex(J.RMG) && Equipment[J.RMG]->IsLocallyUnavailable() && J.Stage>=2 && J.Stage<=9);
         if(Equipment.IsValidIndex(YardCraneCount+J.STS) && Equipment[YardCraneCount+J.STS]->bRailSafetyHold) J.bEquipmentWaiting=true;
         // A failed quay pickup occupies its own pad, not a distant yard aisle.
         // Keep the cargo slot booking, but lend the unused approach to other trips.
         if((J.Stage==6 || J.Stage==1 || J.Stage==10) && Yard.IsValidIndex(J.Slot) &&
-            Equipment[YardCraneCount+J.STS]->IsEquipmentUnavailable() && !J.bRMGReserved &&
+            Equipment[YardCraneCount+J.STS]->IsLocallyUnavailable() && !J.bRMGReserved &&
             FVector::Dist2D(Vehicles[V]->GetActorLocation(),YardHandover(Yard[J.Slot]))>4000.)
         {
             int32& ApproachOwner=YardApproachOwners[YardApproachKey(Yard[J.Slot])];
@@ -225,7 +226,7 @@ void APortSiteLogistics::ManageEquipmentFailures()
         if(Best==INDEX_NONE) { Manifest[Cargo].RecoveryHold=TEXT("sts_no_reachable_alternative"); continue; }
         auto* Replacement=Equipment[YardCraneCount+Best].Get();
         if(!Replacement->AssignCargo(Manifest[Cargo].Actor.Get(),Manifest[Cargo].Actor->GetActorLocation(),Destination,false,false,Vehicles[V]))
-        { Stop(TEXT("Validated STS recovery assignment rejected")); return; }
+        { HoldTransfer(V,TEXT("Validated STS recovery assignment rejected")); continue; }
         Replacement->SetDestinationReady(J.Stage!=6 && !J.bYardAdmissionSuspended);
         STSOwners[J.STS]=INDEX_NONE; STSOwners[Best]=V;
         const int32 Previous=J.STS;

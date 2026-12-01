@@ -102,6 +102,12 @@ bool APortSiteLogistics::ApplyExtendedIncident(const FJsonObject& C,FString& Err
                 else if(J.Route.IsValidIndex(J.Waypoint))V->ReacquirePositionAtNode(J.Route[J.Waypoint]);
             }
             if(Action==TEXT("fms_delay"))V->bIncidentFMSPending=false;
+            if(Action==TEXT("fms_disconnect"))
+            {
+                const int32 Lane=Vehicles.IndexOfByKey(V);
+                if(Jobs[Lane].Stage==0 && V->ReacquirePositionAtNode(FleetPark(Lane)))
+                    V->SetFMSCommand(FleetPark(Lane),0,1,true);
+            }
         }
         else
         {

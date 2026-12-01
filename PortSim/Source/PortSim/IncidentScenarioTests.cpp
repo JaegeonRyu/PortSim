@@ -57,7 +57,8 @@ bool FIncidentScenarioTest::RunTest(const FString& Parameters)
     Site->RefreshAGVIncidentControl();
     Site->AdvanceIncidentScenarios(.05f);
     TestFalse(TEXT("Control releases after drive and sensor recovery"),Site->HasIncidentRoadClosure());
-    TestEqual(TEXT("A repaired road still requires real follow-up cargo completion"),Site->IncidentRuns[0].Steps[2].State,FString(TEXT("awaiting_completion")));
+    TestFalse(TEXT("Repair alone does not verify a vehicle away from its assigned bay"),
+        Site->IncidentRuns[0].Steps[2].State==TEXT("verified"));
     FJsonObject Cancel;Stamp(Cancel);Cancel.SetStringField(TEXT("action"),TEXT("scenario_cancel"));Cancel.SetStringField(TEXT("scenario_id"),TEXT("native"));
     TestTrue(TEXT("Cancellation retains already applied scenario history"),Site->ApplyDashboardCommand(Cancel,Error));
     TestTrue(TEXT("Weather is not silently reset by cancellation"),Owner->GetEnvironment()->IsRainEnabled());
@@ -87,6 +88,31 @@ bool FIncidentScenarioTest::RunTest(const FString& Parameters)
     Site->AdvanceIncidentScenarios(1);
     TestTrue(TEXT("The gantry automatically returns to service at its repair deadline"),
         !Crane->bGantryFault&&!Crane->IsEquipmentUnavailable());
+
+    auto* Box=World->SpawnActor<APortContainerActor>();
+    Box->LocationOwner=ECargoOwner::Yard;
+    Site->Manifest.AddDefaulted(); Site->Manifest.Last().Actor=Box;
+    FPortIncidentRun Verify;
+    auto& Placing=Verify.Steps.AddDefaulted_GetRef();
+    Placing.Command=Step(TEXT("fail_sensor_repair"),0,0);
+    Placing.Command->SetStringField(TEXT("actor_id"),Crane->GetName());
+    Placing.State=TEXT("awaiting_completion"); Placing.Observed=true; Placing.Cargo=Box;
+    auto& Return=Verify.Steps.AddDefaulted_GetRef();
+    Return.Command=Step(TEXT("fms_disconnect"),0,0);
+    Return.State=TEXT("awaiting_completion"); Return.Observed=Return.VerifyArrival=true;
+    Return.ArrivalGoal=Site->FleetPark(0);
+    V->ResetVehicle(Return.ArrivalGoal);
+    V->SetFMSCommand(Return.ArrivalGoal,0,1,true);
+    Site->IncidentRuns.Add(MoveTemp(Verify));
+    Site->AdvanceIncidentScenarios(.2f);
+    TestEqual(TEXT("An empty return passes at its real dock without a later delivery"),
+        Site->IncidentRuns.Last().Steps[1].State,FString(TEXT("verified")));
+    TestEqual(TEXT("Yard ownership alone cannot imply completed placement"),
+        Site->IncidentRuns.Last().Steps[0].State,FString(TEXT("awaiting_completion")));
+    Site->Manifest.Last().State=2;
+    Site->AdvanceIncidentScenarios(.2f);
+    TestEqual(TEXT("The actual manifest completion verifies the original cargo"),
+        Site->IncidentRuns.Last().Steps[0].State,FString(TEXT("verified")));
     Owner->GetEnvironment()->AdvanceEnvironment(20);TestTrue(TEXT("Rain evolves real surface accumulation"),Owner->GetEnvironment()->GetSurfaceConditions().WaterFilmMm>0);
     World->DestroyWorld(false);return true;
 }

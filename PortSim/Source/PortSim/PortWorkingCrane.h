@@ -79,6 +79,7 @@ public:
     bool IsSensorUnavailable() const { return FaultType==EPortCraneFault::SensorUnavailable && !Fault.IsEmpty(); }
     bool IsPickupUnavailable() const { return FaultType==EPortCraneFault::PickupUnavailable && !Fault.IsEmpty(); }
     bool IsEquipmentUnavailable() const { return IsSensorUnavailable() || IsPickupUnavailable() || ((FaultType==EPortCraneFault::GantryUnavailable || FaultType==EPortCraneFault::EquipmentUnavailable) && !Fault.IsEmpty()); }
+    bool IsLocallyUnavailable() const { return !Fault.IsEmpty(); }
     int32 PickupRecoveryCount=0,TotalPickupRecoveryEvents=0;
     FString PickupRecoveryPhase;
     bool CanFaultEvacuate() const;
@@ -247,4 +248,6 @@ private:
     void UpdateParts();
     bool DestinationClear() const;
     void Stop(const FString& Reason,EPortCraneFault Kind=EPortCraneFault::Safety);
+    void RecheckSafetyStop();
+    double SafetyRetryAt=0;
 };

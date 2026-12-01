@@ -80,6 +80,10 @@ struct FSiteTransfer
     int32 IncidentRerouteStage=INDEX_NONE;
     bool bWaitForIncidentAtBay=false;
     double DispatchRetryAfter=0;
+    FString LocalHold;
+    double LocalRetryAt=0, NextJobTimeout=12000.;
+    double RoadProgressAt=0, RoadBestDistance=0;
+    int32 RoadProgressWaypoint=INDEX_NONE;
     int32 Reroutes=0;
     int32 ReturnSTS=INDEX_NONE, ReturnCargo=INDEX_NONE;
     int32 YardEntryWaypoint=INDEX_NONE;
@@ -277,6 +281,8 @@ private:
     void ReleaseFutureRoadClaims(int32 VehicleID);
     void ReassignIncidentPickup(int32 Lane);
     bool StartRoadRoute(int32 Lane);
+    void HoldTransfer(int32 Lane,const FString& Reason,bool Replan=false);
+    void QueueRoadRecovery(int32 Lane);
     bool ValidateIncidentStep(const FJsonObject& Command,FString& Error) const;
     void AdvanceIncidentScenarios(float Dt);
     TSharedPtr<FJsonObject> CaptureIncidentScenarios() const;

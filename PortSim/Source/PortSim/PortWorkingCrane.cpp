@@ -316,6 +316,7 @@ bool APortWorkingCrane::DestinationClear() const
 void APortWorkingCrane::Stop(const FString& Reason,EPortCraneFault Kind)
 {
     Fault=Reason; FaultType=Kind; SetOperationPaused(true);
+    if(Kind==EPortCraneFault::Safety) SafetyRetryAt=SimulationTime+15.;
     if(Kind==EPortCraneFault::PickupUnavailable)
     {PORTSIM_SIM_LOG(LogTemp,Warning,TEXT("EQUIPMENT_PICKUP_ISOLATED: crane=%d %s"),CraneID,*Reason);}
     else if(Kind==EPortCraneFault::EquipmentUnavailable)
@@ -376,7 +377,7 @@ FVector2D APortWorkingCrane::RailWorkInterval() const
 {
     float Low=GantryWorldY(),High=Low;
     if(bFaultEvacuating) { Low=FMath::Min(Low,FaultEvacuationTargetY); High=FMath::Max(High,FaultEvacuationTargetY); }
-    if(bJobActive && !IsEquipmentUnavailable()) for(const FVector& Slot:Slots)
+    if(bJobActive && !IsLocallyUnavailable()) for(const FVector& Slot:Slots)
     { Low=FMath::Min(Low,float(Slot.Y)); High=FMath::Max(High,float(Slot.Y)); }
     return FVector2D(Low,High);
 }
@@ -426,6 +427,8 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
     if (!bConfigured) return;
     SimulationTime+=Dt;
     AdvanceFailureRecovery(Dt,bGlobalPaused);
+    if(!bGlobalPaused && bEnabled && FaultType==EPortCraneFault::Safety && SimulationTime>=SafetyRetryAt)
+        RecheckSafetyStop();
     if(bJobActive) { JobSeconds+=Dt; if(bGlobalPaused || !bEnabled || !Fault.IsEmpty()) PausedSeconds+=Dt; }
     SetOperationPaused(bGlobalPaused || !bEnabled || !Fault.IsEmpty());
     if (bPaused || !bJobActive) return;
