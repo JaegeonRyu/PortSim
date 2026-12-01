@@ -1,0 +1,31 @@
+{
+  "boundary_edges": 0,
+  "nonmanifold_edges": 0,
+  "degenerate_faces": 0,
+  "closed_hull_volume_m3": 73185.6228449056,
+  "bow_top_cm": 680,
+  "working_deck_cm": 200,
+  "stations": 32,
+  "bow_direction_local_y": -1,
+  "superstructure_layout": "single_stern_cluster",
+  "house_center_local_y_cm": 13200,
+  "house_front_local_y_cm": 12250,
+  "island_cargo_clearance_cm": 240.51578947368398,
+  "superstructure_bounds_cm": {
+    "x": [
+      -3460,
+      660
+    ],
+    "y": [
+      12250,
+      13952
+    ],
+    "z": [
+      200,
+      3440
+    ]
+  },
+  "atlas_u_compensated_faces": 14,
+  "triangles": 2840,
+  "vertices": 1686
+}

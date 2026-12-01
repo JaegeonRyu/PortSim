@@ -22,12 +22,13 @@ def surface_material(root,folder,prefix):
     unreal.MaterialEditingLibrary.connect_material_property(rough,'',unreal.MaterialProperty.MP_ROUGHNESS)
     unreal.MaterialEditingLibrary.recompile_material(mat);unreal.EditorAssetLibrary.save_loaded_asset(mat);return mat
 
-def lods(mesh):
+def lods(mesh,ratios=(1.,.5,.22,.08)):
     subsystem=unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
     if subsystem is None:subsystem=unreal.new_object(unreal.StaticMeshEditorSubsystem)
     options=unreal.StaticMeshReductionOptions();options.auto_compute_lod_screen_size=False
     levels=[]
-    for ratio,size in ((1.,1.),(.5,.22),(.22,.09),(.08,.035)):
+    if len(ratios)!=4:raise ValueError('Four LOD ratios required')
+    for ratio,size in zip(ratios,(1.,.22,.09,.035)):
         setting=unreal.StaticMeshReductionSettings();setting.percent_triangles=ratio;setting.screen_size=size;levels.append(setting)
     options.reduction_settings=levels
     subsystem.set_lods(mesh,options)

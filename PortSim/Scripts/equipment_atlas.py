@@ -11,15 +11,18 @@ def atlas(out, prefix, background, labels, detail='Door'):
         m=bpy.data.materials.new(name);m.use_nodes=True
         n=m.node_tree.nodes;n.clear();e=n.new('ShaderNodeEmission');e.inputs[0].default_value=(*color,1)
         o=n.new('ShaderNodeOutputMaterial');m.node_tree.links.new(e.outputs[0],o.inputs[0]);return m
-    bg=emission('atlas background',background);fg=emission('atlas lettering',(.94,.96,.98) if prefix=='AGV' else (.005,.045,.22))
+    bg=emission('atlas background',background);fg=emission('atlas lettering',(.94,.96,.98) if prefix in ('AGV','SHIP','CMA','HMM') else (.005,.045,.22))
     dark=emission('atlas recess',(.012,.018,.025));silver=emission('atlas bolt',(.52,.57,.62))
     def rectangle(x,y,w,h,z,material):
         bpy.ops.mesh.primitive_plane_add(size=1,location=(x,y,z));o=bpy.context.object;o.scale=(w,h,1);o.data.materials.append(material)
     for i,value in enumerate(labels+[detail,'Hub']):
         x=-2+4*(i%2);y=1.5-(i//2)
-        tile_bg=emission('sign white',(.92,.94,.95)) if prefix in ('RMG','STS') and i<3 else bg
+        tile_bg=emission('sign white',(.92,.94,.95)) if (prefix in ('RMG','STS') and i<3) or (prefix in ('SHIP','CMA','HMM') and i==6) else bg
         rectangle(x,y,4,1,0,tile_bg)
-        if value==detail:
+        if value=='Windows':
+            for col in range(8):
+                for row in range(4):rectangle(x-1.65+col*.47,y-.34+row*.22,.12,.065,.02,dark)
+        elif value==detail:
             for sign in (-1,1):
                 rectangle(x+sign*1.86,y,.025,.78,.01,silver)
                 for off in (-.31,.31):rectangle(x+sign*1.72,y+off,.04,.06,.02,silver)

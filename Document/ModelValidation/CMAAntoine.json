@@ -1,0 +1,12 @@
+{
+  "boundary_edges": 0,
+  "nonmanifold_edges": 0,
+  "degenerate_faces": 0,
+  "closed_hull_volume_m3": 73167.8709325623,
+  "bow_top_cm": 680,
+  "working_deck_cm": 200,
+  "stations": 24,
+  "island_cargo_clearance_cm": 37.357894736842155,
+  "triangles": 1496,
+  "vertices": 902
+}
