@@ -86,18 +86,42 @@ TSharedPtr<FJsonObject> APortSiteLogistics::CaptureEquipmentPerformance(const AA
     if((!K||!Equipment.Contains(K))&&(!V||!Vehicles.Contains(V))&&!RS)return nullptr;
     auto O=MakeShared<FJsonObject>();const double Observed=IncidentMeasureClock;
     const double Working=FMath::Clamp(EquipmentWorkingSeconds.FindRef(Actor->GetName()),0.,Observed);
-    O->SetNumberField(TEXT("schema_version"),1);O->SetNumberField(TEXT("observed_seconds"),Observed);
+    O->SetNumberField(TEXT("schema_version"),2);O->SetNumberField(TEXT("observed_seconds"),Observed);
     O->SetNumberField(TEXT("working_seconds"),Working);O->SetStringField(TEXT("time_basis"),TEXT("operational_simulation"));
     if(Observed>0)O->SetNumberField(TEXT("utilization_percent"),100*Working/Observed);
     else O->SetField(TEXT("utilization_percent"),MakeShared<FJsonValueNull>());
     if(K)
     {
-        O->SetNumberField(TEXT("handled_containers"),K->CompletedJobs);
-        if(Observed>0)O->SetNumberField(TEXT("crane_containers_per_hour"),K->CompletedJobs*3600./Observed);
-        else O->SetField(TEXT("crane_containers_per_hour"),MakeShared<FJsonValueNull>());
-        const int32 Index=Equipment.IndexOfByKey(K);
-        if(K->bSTS&&Index>=YardCraneCount)
-            if(auto Berth=CaptureBerthPerformance((Index-YardCraneCount)/3))O->SetObjectField(TEXT("berth"),Berth);
+        const auto& P=K->Production;
+        const int32 Index=Equipment.IndexOfByKey(K),STS=Index-YardCraneCount;
+        bool Finished=false;
+        if(K->bSTS && STS>=0)
+        {
+            bool Pending=false;
+            for(const auto& C:Manifest) if(C.STS==STS && !(C.HandoverMask&1)) { Pending=true; break; }
+            if(!Pending) for(const auto& C:ExportCargo) if(C.STS==STS && C.State!=2) { Pending=true; break; }
+            Finished=!Pending && P.GrossMoves>0;
+            if(auto B=CaptureBerthPerformance(STS/3)) O->SetObjectField(TEXT("berth"),B);
+        }
+        const double Gross=P.GrossSeconds(Finished),Net=P.NetSeconds(Finished);
+        auto Rate=[&](const TCHAR* Key,int32 Moves,double Seconds)
+        {
+            if(Seconds>0.) O->SetNumberField(Key,Moves*3600./Seconds);
+            else O->SetField(Key,MakeShared<FJsonValueNull>());
+        };
+        O->SetNumberField(TEXT("handled_containers"),P.GrossMoves);
+        O->SetNumberField(TEXT("gross_moves"),P.GrossMoves);
+        O->SetNumberField(TEXT("rehandle_moves"),P.RehandleMoves);
+        O->SetNumberField(TEXT("productive_moves"),P.GrossMoves-P.RehandleMoves);
+        O->SetNumberField(TEXT("first_lock_at_seconds"),P.FirstLockAt);
+        O->SetNumberField(TEXT("last_release_at_seconds"),P.LastReleaseAt);
+        O->SetNumberField(TEXT("gross_crane_seconds"),Gross);
+        O->SetNumberField(TEXT("net_crane_seconds"),Net);
+        O->SetNumberField(TEXT("operating_seconds"),P.OperatingSeconds);
+        O->SetStringField(TEXT("productivity_basis"),K->bSTS?TEXT("vessel_call_first_lock_to_last_release"):TEXT("actual_operating_time"));
+        Rate(TEXT("crane_containers_per_hour"),P.GrossMoves,K->bSTS?Gross:P.OperatingSeconds);
+        if(K->bSTS) { Rate(TEXT("gmph"),P.GrossMoves,Gross); Rate(TEXT("nmph"),P.GrossMoves,Net); }
+        else { Rate(TEXT("gross_mph"),P.GrossMoves,P.OperatingSeconds); Rate(TEXT("productive_mph"),P.GrossMoves-P.RehandleMoves,P.OperatingSeconds); }
     }
     return O;
 }

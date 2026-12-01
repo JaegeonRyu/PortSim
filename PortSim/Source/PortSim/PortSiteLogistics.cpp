@@ -1,6 +1,7 @@
 #include "PortSiteLogistics.h"
 #include "TerminalReplay.h"
 #include "YardStackingPolicy.h"
+#include "YardCargoQuota.h"
 #include "YardFlowEstimate.h"
 #include "TerminalLayout.h"
 #include "YardReservation.h"
@@ -265,6 +266,9 @@ void APortSiteLogistics::SetRainState(const FPortRainState& State)
 
 void APortSiteLogistics::SetVesselMotions(const TArray<FPortVesselMotion>& Motions,const TArray<FVector>& BasePivots,const FPortSeaState& SeaState)
 {
+    if(SeaState.bSeaMotionEnabled || FrameSeaState.bSeaMotionEnabled!=SeaState.bSeaMotionEnabled ||
+        Motions.ContainsByPredicate([](const FPortVesselMotion& M){return !M.IsAtRestAtBase();}))
+        bStaticShipCollisionReady=false;
     FrameSeaState=SeaState;
     VesselMotions=Motions;
     VesselBasePivots=BasePivots;
@@ -287,8 +291,10 @@ bool APortSiteLogistics::ResolveVesselTransform(const FSiteShipCargo& Cargo,FVec
 void APortSiteLogistics::ApplyVesselMotions(float FrameDurationSeconds)
 {
     const int32 Count=Manifest.Num()+RetainedCargo.Num()+ExportCargo.Num();
-    if(IndexedCargoCount!=Count)
+    const bool Rebuild=IndexedCargoCount!=Count;
+    if(Rebuild)
     {
+        bStaticShipCollisionReady=false;
         CargoBays.Reset(); CargoSources.Reset(); CargoBayIndex.Reset(); CargoMotionVersions.Reset();
         TMap<FIntVector,int32> Groups;
         for(const auto* Records:{&Manifest,&RetainedCargo,&ExportCargo}) for(const auto& Cargo:*Records)
@@ -307,8 +313,31 @@ void APortSiteLogistics::ApplyVesselMotions(float FrameDurationSeconds)
         }
         IndexedCargoCount=Count;
     }
+    // With sea motion disabled the common pose is constant. Keep the motion
+    // version and spatial index, so queries reuse each box's cached motion.
+    // Require both endpoints at rest: switching OFF must finish the previous
+    // moving interval before the stationary cache can be reused.
+    auto SameRestPose=[](const FPortVesselMotion& A,const FPortVesselMotion& B)
+    {
+        auto AtRest=[](const FPortVesselMotion& M)
+        {
+            return M.LinearVelocityCentimetersPerSecond.IsZero() && M.AngularVelocityRadiansPerSecond.IsZero() &&
+                M.LinearAccelerationCentimetersPerSecondSquared.IsZero() && M.AngularAccelerationRadiansPerSecondSquared.IsZero() &&
+                M.LinearJerkCentimetersPerSecondCubed.IsZero() && M.AngularJerkRadiansPerSecondCubed.IsZero();
+        };
+        return AtRest(A) && AtRest(B) && A.TranslationCentimeters.Equals(B.TranslationCentimeters,0.) && A.Rotation.Equals(B.Rotation,0.);
+    };
+    bool ReuseStationary=!Rebuild && !FrameSeaState.bSeaMotionEnabled && !VesselMotions.IsEmpty() &&
+        CurrentCargoMotions.Num()==VesselMotions.Num() && PreviousCargoMotions.Num()==VesselMotions.Num();
+    if(ReuseStationary) for(int32 V=0;V<VesselMotions.Num();++V)
+        if(!SameRestPose(CurrentCargoMotions[V],VesselMotions[V]) || !SameRestPose(PreviousCargoMotions[V],VesselMotions[V]))
+        { ReuseStationary=false; break; }
+    if(ReuseStationary && bStaticShipCollisionReady) { ShipWindowStart=0; ShipWindowEnd=1; return; }
     PreviousCargoMotions=CurrentCargoMotions;
     CurrentCargoMotions=VesselMotions;
+    if(!FrameSeaState.bSeaMotionEnabled && !CurrentCargoMotions.IsEmpty() &&
+        !CurrentCargoMotions.ContainsByPredicate([](const FPortVesselMotion& M){return !M.IsAtRestAtBase();}))
+        PreviousCargoMotions=CurrentCargoMotions; // OFF commits the fixed base scene, with no residual moving interval.
     CargoMotionDuration=FrameDurationSeconds; ++CargoMotionVersion;
     ShipWindowStart=0; ShipWindowEnd=1;
     for(int32 I=0;I<CargoBays.Num();++I)
@@ -335,6 +364,19 @@ void APortSiteLogistics::ApplyVesselMotions(float FrameDurationSeconds)
         auto* Box=Crane->CargoActor.Get(); UpdateCargoMotion(Box);
         if(Box->LocationOwner==ECargoOwner::Ship && !Box->GetAttachParentActor())
         { Box->ApplySecuredMotionFraction(0.); Crane->UpdateMovingShipSource(Box,Box->GetActorLocation()); }
+    }
+    if(!bStaticShipCollisionReady && !FrameSeaState.bSeaMotionEnabled && !CurrentCargoMotions.IsEmpty() &&
+        !CurrentCargoMotions.ContainsByPredicate([](const FPortVesselMotion& M){return !M.IsAtRestAtBase();}))
+    {
+        // Once on initialization or ON->OFF, commit pending boxes to the base
+        // pose as well. Subsequent stationary sensor queries need no cargo sync.
+        for(const auto& Entry:CargoSources) if(auto* Box=Entry.Key.Get(); IsValid(Box) &&
+            Box->LocationOwner==ECargoOwner::Ship && !Box->GetAttachParentActor() && !Box->GetBody()->IsSimulatingPhysics())
+        {
+            UpdateCargoMotion(Box); Box->ApplySecuredMotionFraction(1.);
+            Box->GetBody()->SetMobility(EComponentMobility::Static);
+        }
+        bStaticShipCollisionReady=true;
     }
 }
 void APortSiteLogistics::AddShipCargo(FVector Position,int32 STS,int32 Wave,FName ContainerName,bool bLoadFromYard,
@@ -377,13 +419,13 @@ void APortSiteLogistics::AddShipCargo(FVector Position,int32 STS,int32 Wave,FNam
         Cargo->SetPhysicalParameters(STSProfile.ContainerMassKg,STSProfile.ContainerCoG);
     // Secured aboard until pickup: real collidable actors, without idle rigid-body simulation.
     Cargo->GetBody()->SetSimulatePhysics(false);
-    Cargo->LocationOwner=ECargoOwner::Ship;
+    Cargo->SetLocationOwner(ECargoOwner::Ship);
     Cargo->SetActorHiddenInGame(Wave>0); Cargo->SetActorEnableCollision(Wave==0);
     Record.Actor=Cargo;
     ShipContainers.Add(Cargo);
     if(bLoadFromYard)
     {
-        Cargo->LocationOwner=ECargoOwner::Yard;
+        Cargo->SetLocationOwner(ECargoOwner::Yard);
         Cargo->SetActorHiddenInGame(true); Cargo->SetActorEnableCollision(false);
         ExportCargo.Add(Record);
         return;
@@ -449,7 +491,12 @@ void APortSiteLogistics::Initialize(const TArray<TObjectPtr<APortWorkingCrane>>&
     bPickupRoadPriority=LaneCount==9 && !FParse::Param(FCommandLine::Get(),TEXT("PortSimLegacyRoadPriority"));
     DispatchPriorityLimit=INDEX_NONE;
     BaselineYard=Yard.Num()+FixedYard;
-    check((LaneCount==8 || LaneCount==9) && Yard.Num()>=InitialShipCount());
+    check(LaneCount==8 || LaneCount==9);
+    if(Yard.Num()<InitialShipCount())
+    {
+        Stop(FString::Printf(TEXT("Requested %d containers exceeds total yard capacity %d"),InitialShipCount(),Yard.Num()));
+        return;
+    }
     // Remove TOP tiers only; filling the reservation bottom-up restores supported stacks.
     Yard.StableSort([](const FSiteYardSlot& A,const FSiteYardSlot& B) { return A.Position.Z==B.Position.Z ? A.Position.X<B.Position.X : A.Position.Z>B.Position.Z; });
     for (int32 I=0;I<Yard.Num();++I)
@@ -469,7 +516,8 @@ void APortSiteLogistics::Initialize(const TArray<TObjectPtr<APortWorkingCrane>>&
     }
     Yard.StableSort([](const FSiteYardSlot& A,const FSiteYardSlot& B) { return A.Position.Z<B.Position.Z; });
     InitialYard=BaselineYard-ReceivingCapacity;
-    check(ReceivingCapacity>=InitialShipCount());
+    if(ReceivingCapacity<InitialShipCount())
+    { Stop(TEXT("Requested container count exceeds reserved receiving capacity")); return; }
     TMap<FIntVector,int32> Positions;
     TMap<FIntVector,int32> Pads;
     for (int32 I=0;I<Yard.Num();++I)
@@ -500,12 +548,34 @@ void APortSiteLogistics::Initialize(const TArray<TObjectPtr<APortWorkingCrane>>&
     FString PlanningError;
     if(!ShipStowageAssumptions.Load(FPaths::ProjectConfigDir()/TEXT("Stowage_Planning.json"),PlanningError))
     { Stop(PlanningError); return; }
+    if(LaneCount==9 && !LimitGeneratedCargoToYardCapacity()) return;
     if(LaneCount==9 && !PlanArrivalStowage()) return;
     // Plan the yard only AFTER applying the physical ship plan. Upper ship
     // tiers leave first, so no boxes are lifted through an upper stack.
     Manifest.StableSort([](const FSiteShipCargo& A,const FSiteShipCargo& B) { return A.Wave!=B.Wave?A.Wave<B.Wave:A.Transform.GetLocation().Z>B.Transform.GetLocation().Z; });
     BuildSourceAccess();
-    if(!PlanYardDestinations()) { Stop(TEXT("Could not create supported pre-discharge yard plan")); return; }
+    if(LaneCount==9)
+    {
+        // Reserve transfer clearance over the whole vessel, including retained
+        // and future export stacks, rather than only the selected source tier.
+        float StackTop[3]={0,0,0}, HalfHeight[3]={0,0,0};
+        for(const auto* Records:{&Manifest,&RetainedCargo,&ExportCargo}) for(const auto& C:*Records)
+        {
+            const int32 V=C.STS/3; const auto* Box=C.Actor.Get();
+            if(V<0 || V>=3 || !IsValid(Box)) continue;
+            const float Half=Box->ExternalDimensionsCm.Z*.5f;
+            StackTop[V]=FMath::Max(StackTop[V],float(C.Transform.GetLocation().Z)+Half);
+            HalfHeight[V]=FMath::Max(HalfHeight[V],Half);
+        }
+        for(int32 S=0;S<LaneCount;++S) if(!Equipment[YardCraneCount+S]->EnsureTransferHeight(
+            StackTop[S/3]+HalfHeight[S/3]+154.5f+100.f))
+        { Stop(TEXT("Vessel stack exceeds STS transfer clearance")); return; }
+    }
+    if(!PlanYardDestinations())
+    {
+        if(Fault.IsEmpty()) Stop(TEXT("Could not create supported pre-discharge yard plan"));
+        return;
+    }
     for(auto& C:Manifest) if(C.OriginalSTS==INDEX_NONE) C.OriginalSTS=C.STS;
     InitialManifestPlan=Manifest;
     FParse::Value(FCommandLine::Get(),TEXT("PortSimFailedSTS="),ScheduledFailedSTS);
@@ -522,6 +592,7 @@ void APortSiteLogistics::Initialize(const TArray<TObjectPtr<APortWorkingCrane>>&
     }
     Jobs.SetNum(LaneCount==9?60:LaneCount); YardApproachOwners.Init(INDEX_NONE,LaneCount==9?YardCraneCount:TerminalLayout::YardBlockCount); BlocksBusy.Init(false,TerminalLayout::YardBlockCount); RMGBusy.Init(false,YardCraneCount);
     STSOwners.Init(INDEX_NONE,LaneCount);
+    NextPrestageEvaluationAt.Init(0.,LaneCount);
     NextVehicles.Init(INDEX_NONE,LaneCount); PreparedStarted.Init(false,LaneCount);
     PreparedCargo.Init(INDEX_NONE,LaneCount); SlotAssigned.Init(false,Yard.Num());
     FActorSpawnParameters Params; Params.Owner=this;
@@ -550,29 +621,53 @@ void APortSiteLogistics::Initialize(const TArray<TObjectPtr<APortWorkingCrane>>&
 bool APortSiteLogistics::SourceAccessible(int32 Cargo) const
 {
     const auto& C=Manifest[Cargo];
-    if(C.PlanningOrder>=DispatchLimit || C.Actor->LocationOwner!=ECargoOwner::Ship) return false;
-    for(int32 Above:SourceAbove[Cargo])
-        if(Manifest[Above].Actor->LocationOwner==ECargoOwner::Ship) return false;
-    if(C.Wave>0) for(const auto& Other:Manifest)
-        if(Other.STS/3==C.STS/3 && Other.Wave<C.Wave && Other.Actor->LocationOwner==ECargoOwner::Ship) return false;
-    return true;
+    if(C.PlanningOrder>=DispatchLimit) return false;
+    if(SourceAccessVersions.Num()!=Manifest.Num())
+    { SourceAccessVersions.Init(0,Manifest.Num()); SourceAccessResults.Init(false,Manifest.Num()); }
+    if(SourceAccessVersions[Cargo]==SourceAccessRevision) return SourceAccessResults[Cargo];
+    auto Compute=[&]()
+    {
+        if(C.Actor->LocationOwner!=ECargoOwner::Ship) return false;
+        for(int32 Above:SourceAbove[Cargo])
+            if(Manifest[Above].Actor->LocationOwner==ECargoOwner::Ship) return false;
+        if(C.Wave>0) for(const auto& Other:Manifest)
+            if(Other.STS/3==C.STS/3 && Other.Wave<C.Wave && Other.Actor->LocationOwner==ECargoOwner::Ship) return false;
+        return true;
+    };
+    const bool Result=Compute(); SourceAccessResults[Cargo]=Result; SourceAccessVersions[Cargo]=SourceAccessRevision;
+    return Result;
 }
 
-void APortSiteLogistics::PrepareExecutableCargo(int32 Lane)
+void APortSiteLogistics::PrepareExecutableCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates)
 {
     if(!CraneAvailable(YardCraneCount+Lane)) return;
     const int32 Current=PreparedCargo[Lane];
     if(PreparedStarted[Lane] ||
         (Current==INDEX_NONE && Dispatched>=DispatchLimit) ||
         (STSOwners[Lane]!=INDEX_NONE && Jobs[STSOwners[Lane]].Stage==10)) return;
+    // ScheduleFleet may reconsider a lane several times after yard reservations
+    // change. Its source stack/wave accessibility does not change until crane
+    // advancement resumes, so collect that shortlist only once in this call.
+    // State, crane reach/rail guards and yard admission are still checked fresh.
+    if(SourceCandidates && !SourceCandidates->IsSet())
+    {
+        auto& Candidates=SourceCandidates->Emplace();
+        for(int32 I:ManifestBySTS[Lane])
+        {
+            const auto& C=Manifest[I];
+            if(C.STS==Lane && (C.State==0 || I==Current) && SourceAccessible(I)) Candidates.Add(I);
+        }
+    }
     TArray<AGVDispatchPolicy::FRequest> Requests;
-    for(int32 I:ManifestBySTS[Lane])
+    const auto& Candidates=SourceCandidates?SourceCandidates->GetValue():ManifestBySTS[Lane];
+    for(int32 I:Candidates)
     {
         auto& C=Manifest[I];
-        if(C.STS!=Lane || (C.State!=0 && I!=Current) || !SourceAccessible(I) || !CanSTSService(Lane,I)) continue;
+        if(C.STS!=Lane || (C.State!=0 && I!=Current) ||
+            (!SourceCandidates && !SourceAccessible(I)) || !CanSTSService(Lane,I)) continue;
         if(C.DispatchEligibleAt<0) C.DispatchEligibleAt=SimulationTime;
         Requests.Add({I,C.PlanningOrder,C.DispatchEligibleAt,true,YardDispatchReady(I),
-            C.DispatchCriticalPath,C.DispatchUnlocks,C.Actor->CargoInformation.HazardGroup!=TEXT("none")});
+            C.DispatchCriticalPath,C.DispatchUnlocks});
     }
     const int32 Best=AGVDispatchPolicy::SelectExecutable(Requests);
     // A returning vehicle owns its physical bay, not an irrevocable cargo
@@ -595,15 +690,27 @@ void APortSiteLogistics::PrepareExecutableCargo(int32 Lane)
         { Other.Actor->SetActorHiddenInGame(false); Other.Actor->SetActorEnableCollision(true); }
     const int32 Returning=NextVehicles[Lane];
     if(Returning!=INDEX_NONE && Jobs[Returning].Stage==5) Jobs[Returning].ReturnCargo=Best;
-    // Leave the box secured aboard until ActivateVehicle atomically claims
-    // the AGV and downstream approach. No speculative suspended load.
+
 }
 
-void APortSiteLogistics::PrepareNextCargo(int32 Lane)
+void APortSiteLogistics::PrepareNextCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates)
 {
     if(!CraneAvailable(YardCraneCount+Lane)) return;
     if(STSOwners[Lane]!=INDEX_NONE && Jobs[STSOwners[Lane]].ExportIndex!=INDEX_NONE) return;
-    if(LaneCount==9) { PrepareExecutableCargo(Lane); return; }
+    if(LaneCount==9)
+    {
+        PrepareExecutableCargo(Lane,SourceCandidates);
+        const int32 Next=PreparedCargo[Lane];
+        auto* Crane=Equipment[YardCraneCount+Lane].Get();
+        // Re-evaluate startup even when selection returned the same next box.
+        if(!Fault.IsEmpty() || Next==INDEX_NONE || PreparedStarted[Lane] ||
+            STSOwners[Lane]!=INDEX_NONE || Crane->IsBusy() || !YardDispatchReady(Next)) return;
+        auto& C=Manifest[Next];
+        if(!Crane->AssignCargo(C.Actor.Get(),C.Actor->GetActorLocation(),CargoQuay(Next)+FVector(0,0,349.5f),false,false))
+        { Stop(TEXT("STS could not start pre-work: ")+Crane->Fault); return; }
+        Crane->SetDestinationReady(false); PreparedStarted[Lane]=true; ++PrefetchedJobs;
+        return;
+    }
     if(STSOwners.IsValidIndex(Lane) && STSOwners[Lane]!=INDEX_NONE && Jobs[STSOwners[Lane]].Stage==10) return;
     if (PreparedCargo[Lane]==INDEX_NONE)
     {
@@ -653,10 +760,14 @@ void APortSiteLogistics::PrepareNextCargo(int32 Lane)
 void APortSiteLogistics::ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue)
 {
     auto& Job=Jobs[Vehicle];
+    const bool Parked=Job.Stage==0;
+    if(!Parked && !FromQueue)
+        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_RETURN_REDIRECT: V%d stage=%d -> STS%d"),
+            Vehicles[Vehicle]->VehicleID,Job.Stage,STS+1);
     Job=FSiteTransfer();
     Job.Cargo=PreparedCargo[STS]; Job.Actor=Manifest[Job.Cargo].Actor; Job.STS=STS;
     Job.Stage=6; Job.Waypoint=0;
-    Job.bParkingDeparture=!FromQueue;
+    Job.bParkingDeparture=Parked && !FromQueue;
     Job.StartedAt=Manifest[Job.Cargo].StartedAt; Job.Time=SimulationTime-Job.StartedAt;
     Job.PausedSeconds=Manifest[Job.Cargo].PreparedPausedSeconds;
     Job.TripID=NextTripID++;
@@ -679,22 +790,31 @@ void APortSiteLogistics::ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue)
     // Book a compatible, supported yard service before pickup. Physical
     // approach ownership is acquired once the cargo is ready at the quay.
     if(!ReserveYardApproach(Vehicle,true)) { Stop(TEXT("STS activation lost yard approach admission")); return; }
+    if(LaneCount==9) ReserveYard(Vehicle,true);
     auto& Record=Manifest[Job.Cargo];
     Record.VehicleAssignedAt=SimulationTime;
     if(LaneCount==9)
     {
-        if(!Equipment[YardCraneCount+STS]->AssignCargo(Record.Actor.Get(),Record.Actor->GetActorLocation(),
-            TransferQuay(Job)+FVector(0,0,349.5f),false,false))
-        { Stop(TEXT("STS could not start admitted cargo: ")+Equipment[YardCraneCount+STS]->Fault); return; }
-        Equipment[YardCraneCount+STS]->SetDestinationReady(false);
-        ++PrefetchedJobs; // STS pickup overlaps its assigned AGV's approach.
+        auto* Crane=Equipment[YardCraneCount+STS].Get();
+        const bool Prestarted=PreparedStarted[STS] &&
+            Crane->CargoActor==Record.Actor.Get() && Crane->IsBusy();
+        if(Prestarted)
+            Crane->SetDestinationReady(false);
+        else
+        {
+            if(!Crane->AssignCargo(Record.Actor.Get(),Record.Actor->GetActorLocation(),
+                TransferQuay(Job)+FVector(0,0,349.5f),false,false))
+            { Stop(TEXT("STS could not start admitted cargo: ")+Crane->Fault); return; }
+            Crane->SetDestinationReady(false);
+            ++PrefetchedJobs;
+        }
         PORTSIM_SIM_LOG(LogTemp,Display,TEXT("DISPATCH_ADMITTED: STS%d C%d AGV%d RMG%d queue_seconds=%.1f"),
             STS+1,Record.ID,Vehicles[Vehicle]->VehicleID,Job.RMG+1,SimulationTime-Record.DispatchEligibleAt);
     }
     Equipment[YardCraneCount+STS]->SetHandoverVehicle(Vehicles[Vehicle]);
     PreparedCargo[STS]=INDEX_NONE; PreparedStarted[STS]=false; STSOwners[STS]=Vehicle;
     if (FromQueue) { NextVehicles[STS]=INDEX_NONE; ++QueuedHandoffs; }
-    if(!StartRoadRoute(Vehicle)) Stop(TEXT("No road route to STS handover"));
+    if(!PlanRoadRoute(Vehicle,false)) Stop(TEXT("No road route to STS handover"));
 }
 
 void APortSiteLogistics::AssignReturnSTS(int32 Vehicle)
@@ -715,6 +835,7 @@ void APortSiteLogistics::AssignReturnSTS(int32 Vehicle)
         // admission. An unentered depot standby may yield to a faster return.
         if(!CraneAvailable(YardCraneCount+S) || !YardDispatchReady(PreparedCargo[S])) continue;
         const int32 Queued=NextVehicles[S];
+        if(Queued==INDEX_NONE && HasBerthQueueTraffic(S,Vehicle)) continue;
         // A reserved standby remains physical traffic even after it reaches
         // the STS bay. Never turn it into an idle vehicle on the road.
         if(Queued!=INDEX_NONE && !CanReleaseParkedStandby(Queued)) continue;
@@ -784,10 +905,11 @@ void APortSiteLogistics::AdvanceFleetBatteries(float Dt)
         // released before scheduling, so another charged AGV can take its place.
         if(Job.Stage==8 && !Vehicle->CanAcceptWork())
         {
+            if(Job.bDepotStandbyReservation) { Job=FSiteTransfer(); continue; }
             const int32 STS=Job.STS;
             if(NextVehicles[STS]==I) NextVehicles[STS]=INDEX_NONE;
             Job=FSiteTransfer(); Job.STS=STS; Job.Stage=FSiteTransfer::ReturnToStandby;
-            if(!StartRoadRoute(I)) { Stop(TEXT("No road route for low-battery queued AGV")); return; }
+            if(!PlanRoadRoute(I,false)) { Stop(TEXT("No road route for low-battery queued AGV")); return; }
         }
     }
     for(int32 I=0;I<Vehicles.Num();++I)
@@ -798,8 +920,23 @@ void APortSiteLogistics::AdvanceFleetBatteries(float Dt)
             FleetPark(I),AGVReference::DockingAccuracyCm+1.f);
         Job.Stage=AtBay?FSiteTransfer::Charging:FSiteTransfer::ToCharge;
         if(AtBay) Vehicles[I]->AdvanceBattery(0,false,true);
-        else if(!StartRoadRoute(I)) { Stop(TEXT("No road route to charging bay")); return; }
+        else if(!PlanRoadRoute(I,false)) { Stop(TEXT("No road route to charging bay")); return; }
     }
+}
+
+bool APortSiteLogistics::HasBerthQueueTraffic(int32 STS,int32 IgnoreVehicle) const
+{
+    if(LaneCount!=9 || STS<0 || STS>=LaneCount) return false;
+    for(int32 I=0;I<Jobs.Num();++I)
+    {
+        if(I==IgnoreVehicle) continue;
+        const auto& Job=Jobs[I];
+        if(Job.ReturnSTS==STS) return true;
+        if(Job.Stage==7 && Job.STS==STS) return true;
+        if(Job.Stage==8 && Job.STS==STS &&
+            NextVehicles.IsValidIndex(Job.STS) && NextVehicles[Job.STS]==I) return true;
+    }
+    return false;
 }
 
 bool APortSiteLogistics::UpdateDispatchPriorities()
@@ -836,73 +973,102 @@ bool APortSiteLogistics::UpdateDispatchPriorities()
     return true;
 }
 
+bool APortSiteLogistics::CanRedirectEmptyReturn(int32 Vehicle) const
+{
+    const auto& Job=Jobs[Vehicle]; const auto* V=Vehicles[Vehicle].Get();
+    const bool Returning=(Job.Stage==5 && Job.ReturnSTS==INDEX_NONE && Job.bYardReleased) ||
+        Job.Stage==FSiteTransfer::ReturnToStandby || Job.Stage==FSiteTransfer::ToCharge;
+    if(!Returning || Job.ExportIndex!=INDEX_NONE || Job.Actor.IsValid() || V->PayloadKg>.1f ||
+        !V->CanAcceptWork() || TrafficRecoveryTargets.Contains(V->VehicleID)) return false;
+    if(FMath::Abs(V->GetActorRightVector().X)<.999f && FMath::Abs(V->GetActorRightVector().Y)<.999f) return false;
+    for(int32 AssignedVehicle:NextVehicles) if(AssignedVehicle==Vehicle) return false;
+    for(int32 AssignedVehicle:STSOwners) if(AssignedVehicle==Vehicle) return false;
+    for(int32 AssignedVehicle:YardApproachOwners) if(AssignedVehicle==Vehicle) return false;
+    return true;
+}
+
+int32 APortSiteLogistics::NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds)
+{
+    int32 Best=INDEX_NONE; double BestETA=MAX_dbl;
+    if(ArrivalSeconds) *ArrivalSeconds=MAX_dbl;
+    const FVector Target=Standby?QueueQuay(STS):CargoQuay(PreparedCargo[STS]);
+    TArray<int32> Candidates;
+    for(int32 I=0;I<Vehicles.Num();++I)
+        if((Jobs[I].Stage==0 || CanRedirectEmptyReturn(I)) && Vehicles[I]->CanAcceptWork() &&
+            TrafficClock>=Jobs[I].DispatchRetryAfter && ParkingDepartureAvailable(I)) Candidates.Add(I);
+    Candidates.Sort([&](int32 A,int32 B)
+    { return AGVDispatchPolicy::EstimatedApproachDistanceCm(Vehicles[A]->GetActorLocation(),Target,STS,
+        bDepotParking && Jobs[A].Stage==0?A:INDEX_NONE)<AGVDispatchPolicy::EstimatedApproachDistanceCm(
+        Vehicles[B]->GetActorLocation(),Target,STS,bDepotParking && Jobs[B].Stage==0?B:INDEX_NONE); });
+    for(int32 I:Candidates)
+    {
+        const double* Since=RoadWaitSince.Find(Vehicles[I]->VehicleID);
+        const double Delay=Since?FMath::Clamp(TrafficClock-*Since,0.,60.):0.;
+        const double Lower=FVector::Dist2D(Vehicles[I]->GetActorLocation(),Target)/AGVDispatchPolicy::DispatchSpeedCmPerSecond+20.+Delay;
+        if(Best!=INDEX_NONE && Lower>BestETA+.01) continue;
+        auto Saved=MoveTemp(Jobs[I]); auto& Probe=Jobs[I]; Probe=FSiteTransfer();
+        Probe.Stage=Standby?7:6; Probe.STS=STS; Probe.Cargo=PreparedCargo[STS]; Probe.bParkingDeparture=Saved.Stage==0;
+        double Distance=0.; const bool Reachable=PlanRoadRoute(I,false,false,MAX_dbl,&Distance);
+        Jobs[I]=MoveTemp(Saved); if(!Reachable) continue;
+        const double ETA=Distance/AGVDispatchPolicy::DispatchSpeedCmPerSecond+20.+Delay;
+        const bool Tie=FMath::IsNearlyEqual(ETA,BestETA,.01);
+        if(Best==INDEX_NONE || (!Tie && ETA<BestETA) || (Tie &&
+            (Vehicles[I]->CompletedJobs<Vehicles[Best]->CompletedJobs ||
+            (Vehicles[I]->CompletedJobs==Vehicles[Best]->CompletedJobs && Vehicles[I]->VehicleID<Vehicles[Best]->VehicleID))))
+        { Best=I; BestETA=ETA; }
+    }
+    if(ArrivalSeconds) *ArrivalSeconds=BestETA;
+    return Best;
+}
+
 void APortSiteLogistics::ScheduleFleet()
 {
     PortSimPerformance::FScope Profile(TEXT("dispatch"));
     if(!UpdateDispatchPriorities()) return;
     ReassignBlockedParkingVehicles();
-    auto Nearest=[&](FVector Target,int32 STS)->int32
-    {
-        // Reproduce the old three-row departure rule only for the parking A/B
-        // baseline. Crane, cargo, battery and traffic controllers stay shared.
-        for(int32 Pass=0;Pass<(bDepotParking?1:2);++Pass)
-        {
-        auto Eligible=[&](int32 I)
-        {
-            if(Jobs[I].Stage!=0 || !Vehicles[I]->CanAcceptWork() || TrafficClock<Jobs[I].DispatchRetryAfter ||
-                !ParkingDepartureAvailable(I)) return false;
-            if(bDepotParking) return true;
-            const int32 Pool=TerminalLayout::AGVBerthGroup(STS);
-            const float Y=TerminalLayout::AGVParkY(I),Cross=TerminalLayout::AGVInboundCrossY(STS);
-            if(Pass==0 && (TerminalLayout::AGVParkRow(I)!=Pool ||
-                !(Pool<2?Y>=Cross+1800.f:Y<=Cross-1800.f))) return false;
-            const int32 Bay=I%TerminalLayout::AGVParkBays;
-            const int32 Gap=FMath::Min(Bay,TerminalLayout::AGVParkBays-2);
-            return !Vehicles[I]->GetActorLocation().Equals(FleetPark(I),AGVReference::DockingAccuracyCm+1.f) ||
-                FMath::Abs(TerminalLayout::AGVParkCrossingY(Gap)-Target.Y)>=
-                    AGVReference::MinimumInnerTurnRadiusCm+100.f;
-        };
-        int32 MinimumJobs=MAX_int32;
-        for(int32 I=0;I<Vehicles.Num();++I)
-            if(Eligible(I))
-                MinimumJobs=FMath::Min(MinimumJobs,Vehicles[I]->CompletedJobs);
-        int32 Best=INDEX_NONE; double BestScore=TNumericLimits<double>::Max();
-        for(int32 I=0;I<Vehicles.Num();++I)
-        {
-            if(!Eligible(I)) continue;
-            const double Score=AGVDispatchPolicy::Score(Vehicles[I]->GetActorLocation(),Target,STS,
-                Vehicles[I]->CompletedJobs,MinimumJobs,bDepotParking?I:INDEX_NONE);
-            if(Best==INDEX_NONE || Score<BestScore ||
-                (FMath::IsNearlyEqual(Score,BestScore) && Vehicles[I]->VehicleID<Vehicles[Best]->VehicleID))
-            { Best=I; BestScore=Score; }
-        }
-        if(Best!=INDEX_NONE) return Best;
-        }
-        return INDEX_NONE;
-    };
+    // Local to this scheduling pass: never retain accessibility across a
+    // pickup, delivery, failure update, reset or the next traffic step.
+    TArray<TOptional<TArray<int32>>> SourceCandidates;
+    SourceCandidates.SetNum(LaneCount);
     // Prepare every STS first.  Assignment is per STS rather than per vessel:
     // any idle AGV may serve any free handover, so the other two STSs on a ship
     // no longer wait for one group-owned vehicle to finish a full yard cycle.
     for (int32 S=0;S<LaneCount;++S)
     {
-        PrepareNextCargo(S);
+        PrepareNextCargo(S,&SourceCandidates[S]);
         if(!Fault.IsEmpty()) return;
+    }
+    // Promote the second reservation only after the one physical bay is free.
+    for(int32 S=0;S<LaneCount;++S)
+    {
+        const int32 V=Jobs.IndexOfByPredicate([S](const FSiteTransfer& J){return J.bDepotStandbyReservation && J.STS==S;});
+        if(V==INDEX_NONE) continue;
+        if(!CraneAvailable(YardCraneCount+S) || !Vehicles[V]->CanAcceptWork() ||
+            (STSOwners[S]==INDEX_NONE && PreparedCargo[S]==INDEX_NONE)) { Jobs[V]=FSiteTransfer(); continue; }
+        if(NextVehicles[S]!=INDEX_NONE || PreparedCargo[S]==INDEX_NONE || !YardDispatchReady(PreparedCargo[S])) continue;
+        const auto Saved=Jobs[V]; Jobs[V].Stage=7; Jobs[V].bDepotStandbyReservation=false; Jobs[V].bParkingDeparture=true;
+        if(PlanRoadRoute(V,false)) NextVehicles[S]=V; else Jobs[V]=Saved;
     }
     TArray<int32> ReadySTS;
     for(int32 S=0;S<LaneCount;++S) ReadySTS.Add(S);
     ReadySTS.StableSort([&](int32 A,int32 B)
     {
         const int32 CargoA=PreparedCargo[A],CargoB=PreparedCargo[B];
-        const bool ReadyA=STSOwners[A]==INDEX_NONE && CargoA!=INDEX_NONE && !Equipment[YardCraneCount+A]->IsBusy();
-        const bool ReadyB=STSOwners[B]==INDEX_NONE && CargoB!=INDEX_NONE && !Equipment[YardCraneCount+B]->IsBusy();
+        auto Ready=[&](int32 S,int32 Cargo)
+        {
+            if(STSOwners[S]!=INDEX_NONE || Cargo==INDEX_NONE) return false;
+            auto* Crane=Equipment[YardCraneCount+S].Get();
+            if(!Crane->IsBusy()) return true;
+            return PreparedStarted[S] && Crane->CargoActor==Manifest[Cargo].Actor.Get();
+        };
+        const bool ReadyA=Ready(A,CargoA);
+        const bool ReadyB=Ready(B,CargoB);
         if(ReadyA!=ReadyB) return ReadyA;
         if(ReadyA)
         {
             const auto& CA=Manifest[CargoA]; const auto& CB=Manifest[CargoB];
-            const double PA=AGVDispatchPolicy::ReadyPriority(CA.DispatchEligibleAt,CA.DispatchCriticalPath,
-                CA.Actor->CargoInformation.HazardGroup!=TEXT("none"));
-            const double PB=AGVDispatchPolicy::ReadyPriority(CB.DispatchEligibleAt,CB.DispatchCriticalPath,
-                CB.Actor->CargoInformation.HazardGroup!=TEXT("none"));
+            const double PA=AGVDispatchPolicy::ReadyPriority(CA.DispatchEligibleAt,CA.DispatchCriticalPath);
+            const double PB=AGVDispatchPolicy::ReadyPriority(CB.DispatchEligibleAt,CB.DispatchCriticalPath);
             if(PA!=PB) return PA>PB;
             if(CA.DispatchUnlocks!=CB.DispatchUnlocks) return CA.DispatchUnlocks>CB.DispatchUnlocks;
         }
@@ -919,41 +1085,71 @@ void APortSiteLogistics::ScheduleFleet()
     {
         // Earlier assignments in this same pass may claim the selected RMG.
         // Reconsider another executable box instead of lifting the blocked one.
-        PrepareNextCargo(S);
-        if (!CraneAvailable(YardCraneCount+S) || STSOwners[S]!=INDEX_NONE || PreparedCargo[S]==INDEX_NONE || Equipment[YardCraneCount+S]->IsBusy() ||
+        PrepareNextCargo(S,&SourceCandidates[S]);
+        const bool Prestarted=PreparedCargo[S]!=INDEX_NONE && PreparedStarted[S] &&
+            Equipment[YardCraneCount+S]->CargoActor==Manifest[PreparedCargo[S]].Actor.Get();
+        if (!CraneAvailable(YardCraneCount+S) || STSOwners[S]!=INDEX_NONE || PreparedCargo[S]==INDEX_NONE ||
+            (Equipment[YardCraneCount+S]->IsBusy() && !Prestarted) ||
             !YardDispatchReady(PreparedCargo[S])) continue;
-        const FVector Handover=CargoQuay(PreparedCargo[S]);
-        if(IncidentRoadBlocked(Handover,Handover+FVector(0,.1,0))) continue;
         if (NextVehicles[S]!=INDEX_NONE)
         {
             if (Jobs[NextVehicles[S]].Stage==8 && Vehicles[NextVehicles[S]]->CanAcceptWork()) ActivateVehicle(NextVehicles[S],S,true);
         }
-        else if (const int32 V=Nearest(CargoQuay(PreparedCargo[S]),S); V!=INDEX_NONE) ActivateVehicle(V,S,false);
+        else if (const int32 V=NearestDispatchVehicle(S,false); V!=INDEX_NONE) ActivateVehicle(V,S,false);
     }
-    // One physically separate, painted waiting bay per STS. In the converted
-    // apron/fixed-handover layout it clears the loaded departure tangent, so
-    // the next EMPTY vehicle can approach during the current crane cycle.
+    // Keep at most one empty standby in each three-STS berth group. Its
+    // separate painted bay clears the loaded departure tangent without filling
+    // every quay with parked AGVs.
     // Legacy occupied parking rows and cargo-aligned moving docks stay excluded.
     if(bReuseFreedApron && bDepotParking && !bCargoAlignedHandover)
+    {
+        if(NextPrestageEvaluationAt.Num()!=LaneCount) NextPrestageEvaluationAt.Init(0.,LaneCount);
         for(int32 S:ReadySTS)
         {
             if(STSOwners[S]==INDEX_NONE || NextVehicles[S]!=INDEX_NONE ||
                 !CraneAvailable(YardCraneCount+S)) continue;
-            PrepareNextCargo(S);
+            if(HasBerthQueueTraffic(S)) continue;
+            if(SimulationTime<NextPrestageEvaluationAt[S]) continue;
+            NextPrestageEvaluationAt[S]=SimulationTime+2.;
+            PrepareNextCargo(S,&SourceCandidates[S]);
             if(PreparedCargo[S]==INDEX_NONE || !YardDispatchReady(PreparedCargo[S])) continue;
-            const int32 V=Nearest(QueueQuay(S),S); if(V==INDEX_NONE)continue;
+            double Arrival=0.; const int32 V=NearestDispatchVehicle(S,true,&Arrival); if(V==INDEX_NONE)continue;
+            Arrival+=FVector::Dist2D(QueueQuay(S),CargoQuay(PreparedCargo[S]))/AGVDispatchPolicy::DispatchSpeedCmPerSecond+10.;
+            const double Handover=Equipment[YardCraneCount+S]->EstimatedNextSTSHandoverSeconds();
+            if(!AGVDispatchPolicy::ShouldPrestage(Handover,Arrival)) continue;
             auto& Waiting=Jobs[V];
+            const bool Parked=Waiting.Stage==0;
             Waiting=FSiteTransfer();
             Waiting.STS=S;
             Waiting.Stage=7;
             Waiting.StartedAt=SimulationTime;
-            Waiting.bParkingDeparture=true;
+            Waiting.bParkingDeparture=Parked;
             NextVehicles[S]=V;
             if(!PlanRoadRoute(V,false))
             { NextVehicles[S]=INDEX_NONE;Waiting=FSiteTransfer();continue; }
-            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_PRESTAGE: V%d STS%d current=V%d next_cargo=C%d"),
-                Vehicles[V]->VehicleID,S+1,Vehicles[STSOwners[S]]->VehicleID,Manifest[PreparedCargo[S]].ID);
+            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_PRESTAGE: V%d STS%d current=V%d next_cargo=C%d arrival_in=%.1f handover_in=%.1f"),
+                Vehicles[V]->VehicleID,S+1,Vehicles[STSOwners[S]]->VehicleID,Manifest[PreparedCargo[S]].ID,Arrival,Handover);
         }
+        for(int32 S:ReadySTS)
+        {
+            if(NextVehicles[S]==INDEX_NONE || PreparedCargo[S]==INDEX_NONE || !CraneAvailable(YardCraneCount+S) ||
+                Jobs.ContainsByPredicate([S](const FSiteTransfer& J){return J.bDepotStandbyReservation && J.STS==S;})) continue;
+            bool Future=false;
+            for(int32 I:ManifestBySTS[S]) if(Manifest[I].State==0 && Manifest[I].PlanningOrder<DispatchLimit) { Future=true; break; }
+            if(!Future) continue;
+            int32 Best=INDEX_NONE; double Cost=MAX_dbl;
+            for(int32 I=0;I<Jobs.Num();++I)
+            {
+                if(Jobs[I].Stage!=0 || !Vehicles[I]->CanAcceptWork() || TrafficClock<Jobs[I].DispatchRetryAfter) continue;
+                const double Estimate=AGVDispatchPolicy::EstimatedApproachDistanceCm(Vehicles[I]->GetActorLocation(),QueueQuay(S),S,I);
+                if(Estimate<Cost) { Best=I; Cost=Estimate; }
+            }
+            if(Best==INDEX_NONE) continue;
+            auto& R=Jobs[Best]; R=FSiteTransfer(); R.Stage=8; R.STS=S; R.bDepotStandbyReservation=true;
+            R.StartedAt=SimulationTime;
+            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_SECOND_RESERVED: V%d STS%d first=V%d"),Vehicles[Best]->VehicleID,S+1,Vehicles[NextVehicles[S]]->VehicleID);
+        }
+    }
 }
 
 void APortSiteLogistics::Dispatch(int32 Lane)
@@ -1097,6 +1293,7 @@ bool APortSiteLogistics::ReserveYardApproach(int32 Lane,bool AllowAdvanceBooking
 void APortSiteLogistics::ReleaseYardApproachIfClear(int32 Lane)
 {
     auto& Job=Jobs[Lane];
+    if(Job.bEarlyRMGReturn && Yard.IsValidIndex(Job.Slot) && !Yard[Job.Slot].Occupied) return;
     if(Job.Stage!=5 || Job.bYardReleased || !Yard.IsValidIndex(Job.Slot)) return;
     const auto* Vehicle=Vehicles[Lane].Get();
     const auto& Slot=Yard[Job.Slot];
@@ -1118,17 +1315,34 @@ void APortSiteLogistics::ReleaseYardApproachIfClear(int32 Lane)
     Job.bYardReleased=true;
 }
 
-bool APortSiteLogistics::ReserveYard(int32 Lane)
+bool APortSiteLogistics::CanStartEmptyRMGReturn(int32 Lane) const
+{
+    const auto& Job=Jobs[Lane];
+    if(Job.Stage!=4 || Job.ExtraCargo!=INDEX_NONE || !Job.Actor.IsValid() || !CraneAvailable(Job.RMG)) return false;
+    const auto* Crane=Equipment[Job.RMG].Get(); const auto* Cargo=Job.Actor.Get();
+    return Crane->IsBusy() && Crane->Stage>=4 && Crane->Stage<=5 && Crane->bCarrying &&
+        Cargo->LocationOwner==ECargoOwner::RMG && Cargo->GetAttachParentActor()==Crane &&
+        Cargo->GetBody()->Bounds.GetBox().Min.Z>=Vehicles[Lane]->CargoPosition().Z+Cargo->ExternalDimensionsCm.Z*.5f+50.f;
+}
+
+bool APortSiteLogistics::ReserveYard(int32 Lane,bool bPreposition)
 {
     auto& Job=Jobs[Lane];
     const int32 Planned=Manifest[Job.Cargo].PlannedSlot;
     if(!Yard.IsValidIndex(Planned)) { Stop(TEXT("Manifest has no valid planned yard slot")); return false; }
     const auto& Slot=Yard[Planned]; const int32 RMG=Slot.Crane;
+    const int32 ApproachKey=YardApproachKey(Slot);
+    const bool OwnsApproach=YardApproachOwners[ApproachKey]==Lane;
+    if(Job.bRMGReserved && Job.RMG==RMG && RMGBusy[RMG])
+        return bPreposition || OwnsApproach;
+    if(bPreposition ? (!Job.bYardAdvanceBooking || OwnsApproach || YardApproachOwners[ApproachKey]!=INDEX_NONE) :
+        !OwnsApproach) return false;
     if(LaneCount==9 && (Slot.LengthFt!=Manifest[Job.Cargo].Actor->LengthFt ||
         (Slot.LengthFt==20 && Slot.Below!=INDEX_NONE &&
             (!Yard.IsValidIndex(Slot.Partner) || Yard[Slot.Partner].Below==INDEX_NONE ||
                 !Yard[Yard[Slot.Partner].Below].Occupied)))) return false;
-    if (!Slot.Reserved || Slot.Central || Slot.Occupied || IsIncidentYardBlocked(Planned) || Job.Slot!=Planned || YardApproachOwners[YardApproachKey(Slot)]!=Lane || BlocksBusy[Slot.Block] ||
+    if (!Slot.Reserved || Slot.Central || Slot.Occupied || IsIncidentYardBlocked(Planned) || Job.Slot!=Planned ||
+        (!bPreposition && !OwnsApproach) || (bPreposition && YardApproachOwners[ApproachKey]!=INDEX_NONE) || BlocksBusy[Slot.Block] ||
         RMGBusy[RMG] || Equipment[RMG]->IsBusy() || !Equipment[RMG]->Fault.IsEmpty() ||
         (CentralPending!=INDEX_NONE && Yard[CentralSlots[CentralPending]].Block==Slot.Block && YardApproachOwners[YardApproachKey(Slot)]!=Lane)) return false;
     const FVector Dock=YardHandover(Slot);
@@ -1142,8 +1356,145 @@ bool APortSiteLogistics::ReserveYard(int32 Lane)
     if (Slot.Below!=INDEX_NONE && !Yard[Slot.Below].Occupied) return false;
     Job.Slot=Planned; Job.RMG=RMG;
     Job.bRMGReserved=true; RMGBusy[Job.RMG]=true;
+    Equipment[Job.RMG]->PrepareRMGApproach(Dock);
     PORTSIM_SIM_LOG(LogTemp,Display,TEXT("SITE_JOB: C%d AGV%d follows yard plan RMG%d block%d slot%d"),
         Manifest[Job.Cargo].ID,100+Lane,Job.RMG+1,Slot.Block+1,Planned);
+    return true;
+}
+
+bool APortSiteLogistics::LimitGeneratedCargoToYardCapacity()
+{
+    const int32 Lengths[3]={20,40,45};
+    auto SizeIndex=[](int32 Length) { return Length==20?0:Length==40?1:2; };
+    TArray<int32> SizeCapacity; SizeCapacity.Init(0,3);
+    for(const auto& Slot:Yard)
+        if(Slot.Reserved && !Slot.Occupied && !Slot.Central) ++SizeCapacity[SizeIndex(Slot.LengthFt)];
+    TArray<int32> SizeCount; SizeCount.Init(0,3);
+    for(const auto& C:Manifest)
+        if(C.bExplicitPlacement) --SizeCapacity[SizeIndex(C.Actor->LengthFt)];
+        else ++SizeCount[SizeIndex(C.Actor->LengthFt)];
+    TArray<int32> CapacityCheck;
+    if(!YardCargoQuota::Allocate(SizeCapacity,SizeCount[0]+SizeCount[1]+SizeCount[2],CapacityCheck))
+    { Stop(TEXT("Generated container count exceeds available yard size capacity")); return false; }
+    // Keep the normal size mix where possible, moving only overflow bookings
+    // to a size with physical capacity. Imported bookings are never rewritten.
+    for(auto& C:Manifest)
+    {
+        if(C.bExplicitPlacement) continue;
+        const int32 Old=SizeIndex(C.Actor->LengthFt);
+        if(SizeCount[Old]<=SizeCapacity[Old]) continue;
+        int32 Best=INDEX_NONE;
+        for(int32 K=0;K<3;++K)
+            if(SizeCapacity[K]>SizeCount[K] && (Best==INDEX_NONE ||
+                SizeCapacity[K]-SizeCount[K]>SizeCapacity[Best]-SizeCount[Best])) Best=K;
+        check(Best!=INDEX_NONE);
+        FPortContainerSpecification Spec;
+        for(int32 Index=0;Index<100;++Index)
+        {
+            Spec=PortContainerSpecification::ForSequence(C.ID,Index,100);
+            if(Spec.LengthFt==Lengths[Best]) break;
+        }
+        C.Actor->ConfigureSpecification(Spec,STSProfile.bReady?STSProfile.ContainerCoG:FVector::ZeroVector);
+        C.BookedGrossKg=C.Actor->MassKg;
+        --SizeCount[Old]; ++SizeCount[Best];
+    }
+    PORTSIM_SIM_LOG(LogTemp,Display,TEXT("YARD_GENERATION_SIZES: count=%d/%d/%d capacity=%d/%d/%d"),
+        SizeCount[0],SizeCount[1],SizeCount[2],SizeCapacity[0],SizeCapacity[1],SizeCapacity[2]);
+    if(!Manifest.ContainsByPredicate([](const FSiteShipCargo& C){return C.bExplicitPlacement;}))
+    {
+        // Construct a bottom-up yard first. All pads in a lower 20ft layer
+        // precede either upper pad; blocked/occupied support is never invented.
+        TArray<int32> SlotsBySize[3];
+        for(int32 I=0;I<Yard.Num();++I)
+            if(Yard[I].Reserved && !Yard[I].Occupied && !Yard[I].Central)
+                SlotsBySize[SizeIndex(Yard[I].LengthFt)].Add(I);
+        for(auto& Slots:SlotsBySize) Slots.Sort([&](int32 A,int32 B)
+        {
+            const auto& X=Yard[A]; const auto& Y=Yard[B];
+            if(X.Position.Z!=Y.Position.Z) return X.Position.Z<Y.Position.Z;
+            if(X.Cell%210!=Y.Cell%210) return X.Cell%210<Y.Cell%210;
+            if(X.Block!=Y.Block) return X.Block<Y.Block;
+            return X.Subslot<Y.Subslot;
+        });
+        TSet<int32> Selected;
+        int32 Cursor[3]={0,0,0};
+        for(auto& C:Manifest)
+        {
+            const int32 Size=SizeIndex(C.Actor->LengthFt);
+            const int32 SlotIndex=SlotsBySize[Size][Cursor[Size]++];
+            const auto& Slot=Yard[SlotIndex];
+            if((Slot.Below!=INDEX_NONE && !Selected.Contains(Slot.Below)) ||
+                (Slot.LengthFt==20 && Slot.Below!=INDEX_NONE &&
+                    (!Yard.IsValidIndex(Slot.Partner) || !Selected.Contains(Yard[Slot.Partner].Below))))
+            { Stop(TEXT("Generated yard template has unavailable supporting pads")); return false; }
+            Selected.Add(SlotIndex); C.GeneratedYardSlot=SlotIndex;
+            const int32 Kind=Slot.Block==21?2:Slot.Block==22?3:Slot.Block>=18?1:0;
+            auto Info=FPortCargoInformation::ForSequence(Kind==0?4:Kind==1?0:Kind==2?2:3,40);
+            Info.OutboundOrder=Slot.Block<5?1:Slot.Block<10?2:Slot.Block<14?3:4;
+            Info.DataBasis=TEXT("synthetic_supported_yard_template");
+            C.Actor->CargoInformation=Info;
+            // Equal VGM within each block/size lets any discharge permutation fill
+            // its template bottom-up without lighter supports under heavier boxes.
+            FPortContainerSpecification Spec;
+            Spec.LengthFt=Lengths[Size];
+            Spec.Size=Size==0?EPortContainerSize::Ft20:Size==1?EPortContainerSize::Ft40:EPortContainerSize::Ft45;
+            Spec.LengthCm=TerminalLayout::YardLengthCm(Spec.LengthFt);
+            Spec.TareMassKg=Size==0?2300.f:Size==1?3800.f:4800.f;
+            Spec.CargoMassKg=(Size==0?11000.f:Size==1?15000.f:17000.f)+1000.f*((Slot.Block*7+Size*3)%4);
+            C.Actor->ConfigureSpecification(Spec,STSProfile.bReady?STSProfile.ContainerCoG:FVector::ZeroVector);
+            C.BookedGrossKg=Spec.GrossMassKg();
+            if(STSProfile.bReady && STSProfile.ContainerMassKg>STSProfile.RatedPayloadKg)
+                C.Actor->SetPhysicalParameters(STSProfile.ContainerMassKg,STSProfile.ContainerCoG);
+        }
+        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("YARD_GENERATION_TEMPLATE: %d supported bookings; size/zone/VGM/outbound derived from yard"),Manifest.Num());
+        return true;
+    }
+    auto Category=[](const FPortCargoInformation& C)
+    { return C.HazardGroup==TEXT("flammable")?2:C.HazardGroup==TEXT("corrosive")?3:C.HandlingType==TEXT("reefer")?1:0; };
+    for(int32 Length:{20,40,45})
+    {
+        TArray<int32> Capacity; Capacity.Init(0,4);
+        for(const auto& Slot:Yard)
+        {
+            if(!Slot.Reserved || Slot.Occupied || Slot.Central || Slot.LengthFt!=Length) continue;
+            for(int32 Kind=0;Kind<4;++Kind)
+            {
+                const auto Info=FPortCargoInformation::ForSequence(Kind==0?4:Kind==1?0:Kind==2?2:3,40);
+                if(YardStackingPolicy::ZoneAccepts(Slot.Block,Info)) ++Capacity[Kind];
+            }
+        }
+        TArray<int32> Generated;
+        for(int32 I=0;I<Manifest.Num();++I)
+        {
+            const auto& C=Manifest[I];
+            if(C.Actor->LengthFt!=Length) continue;
+            if(C.bExplicitPlacement) --Capacity[Category(C.Actor->CargoInformation)];
+            else Generated.Add(I);
+        }
+        TArray<int32> Quota;
+        if(!YardCargoQuota::Allocate(Capacity,Generated.Num(),Quota))
+        {
+            Stop(FString::Printf(TEXT("Yard generation capacity exceeded: %dft generated=%d, remaining dry/reefer/flammable/corrosive=%d/%d/%d/%d"),
+                Length,Generated.Num(),Capacity[0],Capacity[1],Capacity[2],Capacity[3]));
+            return false;
+        }
+        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("YARD_GENERATION_QUOTA: length=%d generated=%d quota=%d/%d/%d/%d capacity=%d/%d/%d/%d"),
+            Length,Generated.Num(),Quota[0],Quota[1],Quota[2],Quota[3],Capacity[0],Capacity[1],Capacity[2],Capacity[3]);
+        for(int32 I:Generated)
+        {
+            auto& Info=Manifest[I].Actor->CargoInformation;
+            int32 Kind=Category(Info);
+            if(Quota[Kind]==0)
+                for(int32 K=0;K<4;++K) if(Quota[K]>Quota[Kind]) Kind=K;
+            --Quota[Kind];
+            const auto Template=FPortCargoInformation::ForSequence(Kind==0?4:Kind==1?0:Kind==2?2:3,40);
+            if(Category(Info)!=Kind)
+            {
+                Info.Goods=Template.Goods; Info.HandlingType=Template.HandlingType;
+                Info.HazardGroup=Template.HazardGroup; Info.TemperatureC=Template.TemperatureC;
+            }
+        }
+    }
     return true;
 }
 
@@ -1167,7 +1518,28 @@ bool APortSiteLogistics::PlanYardDestinations()
             if(Streams[Lane].IsValidIndex(N)) Order.Add(Streams[Lane][N]);
     }
     for(int32 Rank=0;Rank<Order.Num();++Rank) Manifest[Order[Rank]].PlanningOrder=Rank;
-    auto Assign=[&](int32 CargoIndex,int32 RequiredCrane,int32 RequiredSlot=INDEX_NONE)->bool
+    // Arrival planning changes the discharge order. Rebind within one block
+    // and size (identical booking constraints) to preserve bottom-up supports.
+    TMap<int32,TArray<int32>> TemplateSlots;
+    TMap<int32,int32> TemplateCursor;
+    for(const auto& C:Manifest) if(C.GeneratedYardSlot!=INDEX_NONE)
+    {
+        const auto& S=Yard[C.GeneratedYardSlot];
+        TemplateSlots.FindOrAdd(S.Block*100+S.LengthFt).Add(C.GeneratedYardSlot);
+    }
+    for(auto& Entry:TemplateSlots) Entry.Value.Sort([&](int32 A,int32 B)
+    {
+        if(Yard[A].Position.Z!=Yard[B].Position.Z) return Yard[A].Position.Z<Yard[B].Position.Z;
+        if(Yard[A].Cell!=Yard[B].Cell) return Yard[A].Cell<Yard[B].Cell;
+        return Yard[A].Subslot<Yard[B].Subslot;
+    });
+    for(int32 I:Order) if(Manifest[I].GeneratedYardSlot!=INDEX_NONE)
+    {
+        const auto& S=Yard[Manifest[I].GeneratedYardSlot];
+        const int32 Key=S.Block*100+S.LengthFt;
+        Manifest[I].GeneratedYardSlot=TemplateSlots[Key][TemplateCursor.FindOrAdd(Key)++];
+    }
+    auto Assign=[&](int32 CargoIndex,int32 RequiredCrane,int32 RequiredSlot=INDEX_NONE,bool AllowOtherOutboundBands=false)->bool
     {
         const auto* C=Manifest[CargoIndex].Actor.Get();
         if(!C || !C->CargoInformation.Valid()) return false;
@@ -1180,13 +1552,14 @@ bool APortSiteLogistics::PlanYardDestinations()
                 S.LengthFt!=C->LengthFt || (RequiredSlot!=INDEX_NONE && I!=RequiredSlot) ||
                 (RequiredCrane!=INDEX_NONE && S.Crane!=RequiredCrane) ||
                 !YardStackingPolicy::ZoneAccepts(S.Block,C->CargoInformation)) continue;
-            // Earliest bookings get the southern exit bands; special handling
-            // zones remain hard constraints, and cannot be bought by a distance score.
+            // Prefer the booking's outbound band first. When it is full, dry
+            // cargo may use another compatible band; size, zone, support,
+            // retrieval order and weight checks remain mandatory.
             const auto& Info=C->CargoInformation;
             if(Info.HazardGroup==TEXT("none") && Info.HandlingType==TEXT("dry"))
             {
                 const int32 Band=S.Block<5?1:S.Block<10?2:S.Block<14?3:4;
-                if(Band!=Info.OutboundOrder) continue;
+                if(!AllowOtherOutboundBands && Band!=Info.OutboundOrder) continue;
             }
             if(S.Below!=INDEX_NONE)
             {
@@ -1244,7 +1617,23 @@ bool APortSiteLogistics::PlanYardDestinations()
     for(int32 CargoIndex:Order)
     {
         if(Manifest[CargoIndex].PlannedSlot!=INDEX_NONE) continue;
-        if(!Assign(CargoIndex,INDEX_NONE)) return false;
+        if(Manifest[CargoIndex].GeneratedYardSlot!=INDEX_NONE)
+        {
+            const int32 Slot=Manifest[CargoIndex].GeneratedYardSlot;
+            if(!Assign(CargoIndex,INDEX_NONE,Slot,true))
+            { Stop(FString::Printf(TEXT("Supported yard template validation failed: C%d slot=%d"),Manifest[CargoIndex].ID,Slot)); return false; }
+        }
+        else if(!Assign(CargoIndex,INDEX_NONE) && !Assign(CargoIndex,INDEX_NONE,INDEX_NONE,true))
+        {
+            const auto* Failed=Manifest[CargoIndex].Actor.Get();
+            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("YARD_BOOKING_UNAVAILABLE: C%d length=%d outbound=%d handling=%s hazard=%s"),
+                Manifest[CargoIndex].ID,Failed->LengthFt,Failed->CargoInformation.OutboundOrder,
+                *Failed->CargoInformation.HandlingType,*Failed->CargoInformation.HazardGroup);
+            Stop(FString::Printf(TEXT("Yard stacking validation failed: C%d %dft %s/%s outbound=%d; no compatible supported slot (weight, retrieval order or support constraints)"),
+                Manifest[CargoIndex].ID,Failed->LengthFt,*Failed->CargoInformation.HandlingType,
+                *Failed->CargoInformation.HazardGroup,Failed->CargoInformation.OutboundOrder));
+            return false;
+        }
         if(Manifest[CargoIndex].Actor->LengthFt!=20) continue;
         const auto& First=Manifest[CargoIndex];
         const int32 FirstSlot=First.PlannedSlot;
@@ -1261,6 +1650,7 @@ bool APortSiteLogistics::PlanYardDestinations()
         {
             if(Mate==CargoIndex || Manifest[Mate].PlannedSlot!=INDEX_NONE) continue;
             const auto& Other=Manifest[Mate];
+            if(Other.GeneratedYardSlot!=INDEX_NONE && Other.GeneratedYardSlot!=MateSlot) continue;
             if(Other.STS!=First.STS || Other.Wave!=First.Wave ||
                 !FMath::IsNearlyEqual(Other.Transform.GetLocation().Z,First.Transform.GetLocation().Z,.1) ||
                 Other.Actor->LengthFt!=20 || !YardStackingPolicy::PairBookingsCompatible(
@@ -1283,7 +1673,7 @@ bool APortSiteLogistics::PlanYardDestinations()
             const double Saving=YardStackingPolicy::PairedTripSavingSeconds(LoadedDistance/600.,
                 ReturnDistance/700.,150.,15.);
             if(Saving<YardStackingPolicy::MinimumPairSavingSeconds) break;
-            if(!Assign(Mate,Yard[FirstSlot].Crane,MateSlot)) continue;
+            if(!Assign(Mate,Yard[FirstSlot].Crane,MateSlot,true)) continue;
             if(!YardHandover(Yard[FirstSlot]).Equals(YardHandover(Yard[Manifest[Mate].PlannedSlot]),.1))
                 return false;
             Manifest[CargoIndex].PlannedPair=Mate; Manifest[Mate].PlannedPair=CargoIndex;
@@ -1348,8 +1738,12 @@ bool APortSiteLogistics::PlanLegacyYardDestinations()
     return true;
 }
 
-bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture,double MaxTravelCost,
-    bool UseApronBypass)
+bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture,double* PreviewDistanceCm)
+{
+    return PlanRoadRoute(Lane,Congested,RequireClearDeparture,MAX_dbl,PreviewDistanceCm);
+}
+
+bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture,double MaxTravelCost,double* PreviewDistanceCm)
 {
     PortSimPerformance::FScope Profile(TEXT("road_planning"));
     auto& Job=Jobs[Lane]; auto* Vehicle=Vehicles[Lane].Get();
@@ -1368,8 +1762,10 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     const float South=TerminalLayout::AGVSouthReturnY,North=TerminalLayout::AGVNorthInboundY;
 
     // Quay-side one-way spines and the two lanes of the inland service road.
-    for(float X:{12500.f,15300.f}) Network.Add(P(X,South),P(X,North));
-    for(float X:{14000.f,16700.f}) Network.Add(P(X,North),P(X,South));
+    Network.Add(P(12500.f,South),P(12500.f,TerminalLayout::AGVQuayNorthY));
+    Network.Add(P(15300.f,South),P(15300.f,North));
+    Network.Add(P(14000.f,TerminalLayout::AGVQuayNorthY),P(14000.f,South));
+    Network.Add(P(16700.f,North),P(16700.f,South));
     Network.Add(P(TerminalLayout::AGVInlandInboundX,South),
         P(TerminalLayout::AGVInlandInboundX,North));
     Network.Add(P(TerminalLayout::AGVInlandReturnX,North),
@@ -1379,15 +1775,11 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     const bool ApronLoaded=bReuseFreedApron && Job.Stage==3;
     const bool FarYard=(Job.Stage==3 || Job.Stage==5) && Yard[Job.Slot].Half!=0;
     const float ApronDestinationY=ApronLoaded?YardHandover(Yard[Job.Slot]).Y:0.f;
-    const float BypassArrivalSpine=FarYard?15300.f:12500.f;
     float ApronSpine=0.f;
-    float ApronDeparture=0.f;
     if(ApronLoaded)
     {
         AGVApronRoads::Add(Network);
         ApronSpine=AGVApronRoads::AddDeparture(Network,TransferQuay(Job),ApronDestinationY);
-        ApronDeparture=AGVApronRoads::DepartureY(TransferQuay(Job).Y,ApronDestinationY);
-        if(UseApronBypass) AGVApronRoads::AddIncidentBypasses(Network,TransferQuay(Job),ApronDeparture,BypassArrivalSpine);
     }
     else if(Job.Stage==3)
     {
@@ -1397,7 +1789,7 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         Network.Add(P(QuayLane,TransferQuay(Job).Y),
             P(QuayLane,TerminalLayout::AGVLoadedCrossY(Job.STS)));
     }
-    else Network.Add(P(QuayLane,North),P(QuayLane,South));
+    else Network.Add(P(QuayLane,TerminalLayout::AGVQuayNorthY),P(QuayLane,South));
     // Historical parking connectors below retain their original turn gaps;
     // the apron mode supplies separate loaded lanes with full turn tangents.
 
@@ -1435,10 +1827,12 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     const int32 DepartureGap=FMath::Min(Bay,TerminalLayout::AGVParkBays-2),ReturnGap=FMath::Max(0,Bay-1);
     if(bDepotParking)
     {
-        Network.Add(P(12500,North),P(12500,TerminalLayout::AGVStandbyNorthY));
-        Network.Add(P(14000,TerminalLayout::AGVStandbyNorthY),P(14000,North));
-        Network.Add(P(12500,DepotEntry),P(4800,DepotEntry));
-        Network.Add(P(4800,DepotExit),P(14000,DepotExit));
+        Network.Add(P(12500,TerminalLayout::AGVDepotAccessY),P(TerminalLayout::AGVDepotInboundX,TerminalLayout::AGVDepotAccessY));
+        Network.Add(P(TerminalLayout::AGVDepotOutboundX,TerminalLayout::AGVDepotAccessY),P(14000,TerminalLayout::AGVDepotAccessY));
+        Network.Add(P(TerminalLayout::AGVDepotInboundX,TerminalLayout::AGVDepotAccessY),P(TerminalLayout::AGVDepotInboundX,TerminalLayout::AGVStandbyNorthY));
+        Network.Add(P(TerminalLayout::AGVDepotOutboundX,TerminalLayout::AGVStandbyNorthY),P(TerminalLayout::AGVDepotOutboundX,TerminalLayout::AGVDepotAccessY));
+        Network.Add(P(TerminalLayout::AGVDepotInboundX,DepotEntry),P(4800,DepotEntry));
+        Network.Add(P(4800,DepotExit),P(TerminalLayout::AGVDepotOutboundX,DepotExit));
         Network.Add(FVector(Park.X,DepotEntry,0),Park,true);
         Network.Add(Park,FVector(Park.X,DepotExit,0));
     }
@@ -1505,8 +1899,7 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     {
         const int32 DestinationCargo=Job.Stage==5 && Job.ReturnCargo!=INDEX_NONE?Job.ReturnCargo:Job.Cargo;
         if(Job.ExportIndex==INDEX_NONE && !Manifest.IsValidIndex(DestinationCargo)) return false;
-        Quay=Job.ExportIndex==INDEX_NONE && Job.Stage==5 && Job.ReturnCargo!=INDEX_NONE?
-            CargoQuay(DestinationCargo):TransferQuay(Job);
+        Quay=Job.ExportIndex!=INDEX_NONE?TransferQuay(Job):CargoQuay(DestinationCargo);
         if(Job.Stage==6)
         {
             // A vehicle on the southbound quay spine changes lane with two S
@@ -1600,11 +1993,6 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     }
 
     const FVector Start=Vehicle->GetActorLocation();
-    auto TryApronBypass=[&]
-    {
-        return ApronLoaded&&!UseApronBypass&&HasIncidentRoadClosure()&&
-            PlanRoadRoute(Lane,Congested,RequireClearDeparture,MaxTravelCost,true);
-    };
     auto ConnectDockingTolerance=[&](const FVector& Anchor)
     {
         if(Start.Equals(Anchor,.1f) || FVector::Dist2D(Start,Anchor)>AGVReference::DockingAccuracyCm+1.f) return;
@@ -1662,15 +2050,7 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
             2*AGVReference::MinimumInnerTurnRadiusCm;
     const bool PastReturn=Job.Stage==5 && Yard[Job.Slot].Half!=0 &&
         Start.X<TerminalLayout::SiteCmX(18000.f);
-    if(UseApronBypass&&!FarYard)
-    {
-        // The inner service spine has the tangent needed for the turn into
-        // the entry bay. The outer spine is too close to the short dock leg.
-        const FVector Via=P(BypassArrivalSpine,Goal.Y);
-        RouteFound=Network.Find(Start,Via,Candidate,Cost)&&!IncidentRoadBlocked(Via,Goal,true);
-        if(RouteFound) SiteLogistics::AddUniqueRoutePoint(Candidate,Goal);
-    }
-    else if(UseApronBypass || (Congested && (PastDeparture || PastReturn)) || (Job.Stage==3 && Job.RecoveryOriginSlot!=INDEX_NONE))
+    if((Congested && (PastDeparture || PastReturn)) || (Job.Stage==3 && Job.RecoveryOriginSlot!=INDEX_NONE))
     {
         // A completed crossing is not a new destination for rerouting. Requiring
         // it again sent partially completed jobs around the terminal a second time.
@@ -1773,17 +2153,9 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         }
     }
     else RouteFound=Network.Find(Start,Goal,Candidate,Cost);
-    if(!RouteFound && !UseApronBypass && HasIncidentRoadClosure())
-    {
-        // The normal vessel corridor is a preference during an incident.
-        // The same directed network still enforces all lanes and yard gates.
-        RouteFound=Network.Find(Start,Goal,Candidate,Cost);
-        SelectedReturnCorridor=INDEX_NONE;
-    }
     if(!RouteFound)
     {
-        if(TryApronBypass()) return true;
-        if(!Congested&&!RequireClearDeparture&&!HasIncidentRoadClosure())
+        if(!Congested && !PreviewDistanceCm)
         {
             int32 StartRoads=0,GoalRoads=0;
             for(const auto& Road:Network.Roads)
@@ -1837,17 +2209,10 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
                         const float DestinationY=Yard[Active.Slot].Half==0?YardHandover(Yard[Active.Slot]).Y:
                             TerminalLayout::AGVBerthGroup(Active.STS)==1?TerminalLayout::AGVCentralInboundY:
                                 TerminalLayout::AGVLoadedCrossY(Active.STS);
-                        if(FMath::Abs(Point.Y-AGVApronRoads::DepartureY(TransferQuay(Active).Y,DestinationY))<JunctionClearance)
+                        if(FMath::Abs(Point.Y-AGVApronRoads::DepartureY(CargoQuay(Active.Cargo).Y,DestinationY))<JunctionClearance)
                             return false;
                     }
                     if(Job.Stage==3 && FMath::Abs(Point.Y-SelectedLoadedCrossY)<JunctionClearance) return false;
-                    if(UseApronBypass)
-                    {
-                        if(FMath::Abs(Point.Y-ApronDeparture)<JunctionClearance) return false;
-                        for(int32 Gap=0;Gap<TerminalLayout::AGVParkBays-1;++Gap)
-                            if(TerminalLayout::AGVParkCrossingToYard(Gap)&&
-                                FMath::Abs(Point.Y-TerminalLayout::AGVParkCrossingY(Gap))<JunctionClearance) return false;
-                    }
                     if(FMath::Abs(Point.Y-QueueAccessY)<JunctionClearance) return false;
                 }
                 if(FMath::Abs(Point.X-TerminalLayout::SiteCmX(TerminalLayout::AGVQuayOutboundLaneX))<100.f)
@@ -1861,8 +2226,8 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
                     // The apron spines end south of the depot. Only the two
                     // depot spines cross this aisle, so a clear straight gap
                     // can hold a vehicle between the bay turn and spine turn.
-                    return FMath::Abs(Point.X-TerminalLayout::SiteCmX(12500.f))>=JunctionClearance &&
-                        FMath::Abs(Point.X-TerminalLayout::SiteCmX(14000.f))>=JunctionClearance;
+                    return FMath::Abs(Point.X-TerminalLayout::SiteCmX(TerminalLayout::AGVDepotInboundX))>=JunctionClearance &&
+                        FMath::Abs(Point.X-TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX))>=JunctionClearance;
                 }
                 for(float X:{bReuseFreedApron?TerminalLayout::AGVApronNorthX:12500.f,
                     bReuseFreedApron?TerminalLayout::AGVApronSouthX:14000.f,12500.f,14000.f,15300.f,16700.f,
@@ -1884,27 +2249,51 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
     }
     // Rounded reroutes can extend past the road's end even when every raw
     // graph edge was valid. Reject them before replacing a safe active route.
-    if(!AGVTrafficGeometry::RouteEnvelopeInside(Start,Candidate)) return TryApronBypass();
-    if(Congested||UseApronBypass)
+    if(!AGVTrafficGeometry::RouteEnvelopeInside(Start,Candidate))
+    {
+        if(!PreviewDistanceCm)
+        {
+            FVector Previous=Start;
+            for(const FVector& Point:Candidate)
+            {
+                if(!AGVTrafficGeometry::RouteEnvelopeInside(Previous,{Point}))
+                {
+                    PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_ROUTE_ENVELOPE_REJECTED: V%d from=%s to=%s"),ID,*Previous.ToCompactString(),*Point.ToCompactString());
+                    break;
+                }
+                Previous=Point;
+            }
+        }
+        return false;
+    }
+    if(Congested)
     {
         // The old planner retained an unrounded 90-degree corner when there
         // was not enough tangent before a yard gate. A real tire-steered AGV
         // cannot make that shortcut. Keep its original drivable route instead.
-        if(!AGVTrafficGeometry::RoundedRouteHasNoSharpTurns(Start,Candidate)) return TryApronBypass();
-        if(!Candidate.IsEmpty())
-        {
-            const FVector FirstLeg=(Candidate[0]-Start).GetSafeNormal2D();
-            const bool AtHandover=ApronLoaded&&Start.Equals(TransferQuay(Job),AGVReference::DockingAccuracyCm+1.f);
-            const double Alignment=AtHandover?FMath::Abs(FVector::DotProduct(FirstLeg,Vehicle->GetActorRightVector())):
-                FVector::DotProduct(FirstLeg,Vehicle->PlannedMotionDirection(Candidate[0]));
-            if(Alignment<FMath::Cos(FMath::DegreesToRadians(30.f))) return TryApronBypass();
-        }
+        if(!AGVTrafficGeometry::RoundedRouteHasNoSharpTurns(Start,Candidate)) return false;
+        if(!Candidate.IsEmpty() && FVector::DotProduct((Candidate[0]-Start).GetSafeNormal2D(),
+            Vehicle->PlannedMotionDirection(Candidate[0]))<FMath::Cos(FMath::DegreesToRadians(30.f))) return false;
     }
-    {FVector Previous=Start;for(const auto& Point:Candidate){if(IncidentRoadBlocked(Previous,Point,true))return TryApronBypass();Previous=Point;}}
+    {FVector Previous=Start;for(const auto& Point:Candidate){if(IncidentRoadBlocked(Previous,Point,true))return false;Previous=Point;}}
     if(SiteLogistics::RouteIntersectsContainer(Candidate,Start,Yard,Job.Stage==5?Job.Slot:INDEX_NONE))
     {
-        PORTSIM_SIM_LOG(LogTemp,Error,TEXT("AGV_ROUTE_REJECTED: V%d planned path intersects an occupied yard container"),ID);
-        return TryApronBypass();
+        if(!PreviewDistanceCm) PORTSIM_SIM_LOG(LogTemp,Error,TEXT("AGV_ROUTE_REJECTED: V%d planned path intersects an occupied yard container"),ID);
+        return false;
+    }
+    if(PreviewDistanceCm)
+    {
+        if(Candidate.IsEmpty()) return false;
+        // A point-based graph cannot plan a chassis U-turn. Redirect empty
+        // returns only along their current direction, after finishing a turn.
+        if(!Job.bParkingDeparture &&
+            (!AGVTrafficGeometry::RoundedRouteHasNoSharpTurns(Start,Candidate) ||
+             FVector::DotProduct((Candidate[0]-Start).GetSafeNormal2D(),
+                Vehicle->PlannedMotionDirection(Candidate[0]))<FMath::Cos(FMath::DegreesToRadians(30.f)))) return false;
+        *PreviewDistanceCm=0;
+        FVector From=Start;
+        for(const FVector& Point:Candidate) { *PreviewDistanceCm+=FVector::Dist2D(From,Point); From=Point; }
+        return true;
     }
     if(RequireClearDeparture)
     {
@@ -1930,14 +2319,11 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
             for(int32 I=Begin;I<End;++I) { Sum+=FVector::Dist2D(From,Route[I])+Cost(From,Route[I]); From=Route[I]; }
             return Sum;
         };
-        const double CandidateCost=Total(Candidate,0,Candidate.Num());
-        if(CandidateCost>MaxTravelCost||(!Job.Route.IsEmpty()&&CandidateCost+500>=
-            Total(Job.Route,Job.Waypoint,ExistingRouteEnd))) return TryApronBypass();
+        if(Total(Candidate,0,Candidate.Num())>MaxTravelCost || Total(Candidate,0,Candidate.Num())+500>=
+            Total(Job.Route,Job.Waypoint,ExistingRouteEnd)) return false;
         ++Job.Reroutes;
         PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_REROUTE: V%d stage=%d count=%d"),ID,Job.Stage,Job.Reroutes);
     }
-    if(UseApronBypass)
-        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_INCIDENT_BYPASS: V%d sts=%d waypoint_count=%d"),ID,Job.STS+1,Candidate.Num());
     if(Job.Stage==5 && SelectedReturnCorridor!=INDEX_NONE && Job.ReturnCorridor!=SelectedReturnCorridor)
     {
         if(Job.ReturnCorridor!=INDEX_NONE)
@@ -1959,11 +2345,6 @@ void APortSiteLogistics::PrepareRoute(int32 Lane,bool Return)
     if(LaneCount==9)
     {
         Jobs[Lane].Stage=Return?5:3;
-        if(!Return)
-        {
-            if(!StartRoadRoute(Lane)) Stop(TEXT("No road route from berth to yard"));
-            return;
-        }
         if(!PlanRoadRoute(Lane,false))
         {
             auto& Job=Jobs[Lane];
@@ -1978,7 +2359,7 @@ void APortSiteLogistics::PrepareRoute(int32 Lane,bool Return)
                 // a different free vehicle instead of stopping the terminal.
                 if(PlanRoadRoute(Lane,false)) return;
             }
-            if(HasIncidentRoadClosure()&&StartRoadRoute(Lane)) return;
+            if(HasIncidentRoadClosure()){IncidentRouteWaiting.Add(Lane);Job.Route.Reset();Job.Waypoint=0;return;}
             Stop(TEXT("No road route between berth and yard"));
         }
         return;
@@ -2203,7 +2584,13 @@ bool APortSiteLogistics::MoveVehicle(APortAGVActor* Vehicle,FVector Target,float
     PortSimPerformance::FScope Timing(TEXT("agv_move_collision"));
     if (!bTrafficIndexReady) BeginTrafficFrame();
     const int32 FleetIndex=Vehicles.IndexOfByKey(Vehicle);
-    if(Jobs.IsValidIndex(FleetIndex)&&HoldForIncidentRoad(FleetIndex,Vehicle->GetActorLocation(),Target,Dt)) return false;
+    Vehicle->bIncidentRoadHold=IncidentRoadBlocked(Vehicle->GetActorLocation(),Target,true);
+    if(Vehicle->bIncidentRoadHold&&Jobs.IsValidIndex(FleetIndex)&&Vehicle->Speed<=.1f&&IncidentClock>=IncidentNextRouteAttempt.FindOrAdd(FleetIndex))
+    {
+        IncidentNextRouteAttempt[FleetIndex]=IncidentClock+5;
+        if(PlanRoadRoute(FleetIndex,true))
+        {Vehicle->bIncidentRoadHold=false;RecordRecoveryEvent(TEXT("road_rerouted"),Vehicle,Vehicle,Vehicle);return false;}
+    }
     for(const auto& Recovery:LoadedAGVRecoveries)
     {
         if(FleetIndex==Recovery.Replacement || !Recovery.WorkZone.IsValid) continue;
@@ -2455,9 +2842,6 @@ bool APortSiteLogistics::MoveVehicle(APortAGVActor* Vehicle,FVector Target,float
             RoadJob->YardEntryWaypoint+1:RoadJob->Route.Num();
         auto Segments=BuildRoadCorridor(*Vehicle,Target,RoadJob?&RoadJob->Route:nullptr,
             RoadJob?RoadJob->Waypoint:INDEX_NONE,RouteEnd,RoadJob && RoadJob->Stage==3);
-        if(RoadJob&&HasIncidentRoadClosure())
-            for(int32 I=RoadJob->Waypoint+1;I<RoadJob->Waypoint+Segments.Num()&&RoadJob->Route.IsValidIndex(I);++I)
-                if(HoldForIncidentRoad(FleetIndex,RoadJob->Route[I-1],RoadJob->Route[I],Dt)) return false;
 
         // Opportunistically extend one straight gate. On failure retain the
         // current lease and brake inside it, instead of stopping at every
@@ -2651,21 +3035,10 @@ bool APortSiteLogistics::Drive(int32 Lane,float Dt)
     if(Vehicle->bDriveFault || Vehicle->bIncidentSensorFault) { Vehicle->SetFMSHold(true); return false; }
     if(IncidentRouteWaiting.Contains(Lane))
     {
-        Jobs[Lane].EquipmentDowntimeSeconds+=Dt;
-        const bool Wait=IncidentClock<IncidentNextRouteAttempt.FindRef(Lane);
-        if(!Wait) IncidentNextRouteAttempt.Add(Lane,IncidentClock+5);
-        if(Wait||!PlanRoadRoute(Lane,true))
-        {Vehicle->bIncidentRoadHold=true;Vehicle->SetFMSHold(true);return false;}
+        if(IncidentClock<IncidentNextRouteAttempt.FindOrAdd(Lane))return false;
+        IncidentNextRouteAttempt[Lane]=IncidentClock+5;
+        if(!PlanRoadRoute(Lane,true)){Vehicle->SetFMSHold(true);return false;}
         IncidentRouteWaiting.Remove(Lane);
-        Vehicle->bIncidentRoadHold=false;
-        if(auto* Zone=LoadedDepartureIncident(Lane)) RecordIncidentDetour(Lane,*Zone);
-    }
-    RerouteAroundIncident(Lane);
-    if(Job.bWaitForIncidentAtBay)
-    {
-        Job.EquipmentDowntimeSeconds+=Dt;
-        Vehicle->SetFMSHold(true);
-        return false;
     }
     const int32 ID=Vehicle->VehicleID;
     if(const FVector* Recovery=TrafficRecoveryTargets.Find(ID))
@@ -2805,7 +3178,6 @@ void APortSiteLogistics::RecoverTrafficCycle()
             for(float Distance:{2000.f,1400.f,1000.f})
             {
                 const FVector Goal=Start-Axis*Distance;
-                if(IncidentRoadBlocked(Start,Goal)) continue;
                 if(!TerminalLayout::AGVEnvelopeInside(Goal.X-HalfExtent.X,Goal.X+HalfExtent.X,
                     Goal.Y-HalfExtent.Y,Goal.Y+HalfExtent.Y)) continue;
                 if(ApronCrossing && (Goal.X<TerminalLayout::SiteCmX(TerminalLayout::AGVQuayInboundLaneX) ||
@@ -2858,6 +3230,7 @@ void APortSiteLogistics::Advance(float Dt,bool Paused)
 {
     if(bReady && !FTerminalReplay::IsPredicting() && !FTerminalReplay::IsAdvancingPhysics()) ProcessDashboardCommands();
     if(bReady) AdvanceIncidentMeasurement(Dt,Paused);
+    if(bReady) AdvanceEquipmentPerformance(Dt,Paused);
     if(bReady&&!FTerminalReplay::IsPredicting()) AdvanceIncidentScenarios(Dt);
     if(!FTerminalReplay::IsPredicting() && !FTerminalReplay::IsAdvancingPhysics()) PortSimPerformance::Report(SimulationTime,Delivered,GetWorld());
     PortSimPerformance::FScope Profile(TEXT("site_advance"));
@@ -2888,17 +3261,20 @@ void APortSiteLogistics::Advance(float Dt,bool Paused)
     // one frame. At fixed 1/60-second playback there is at most one step;
     // rebuilding 600 attachment hierarchies costs more than their pose updates.
     const bool DeferArtwork=Steps>1;
-    if(DeferArtwork) for(const auto& Box:ShipContainers) if(IsValid(Box)) Box->BeginVisualFrame();
+    TSet<TWeakObjectPtr<APortContainerActor>> DeferredCargo;
+    if(DeferArtwork)
+    {
+        DeferredCargo=MovingCargo;
+        for(const auto& Crane:Equipment) if(IsValid(Crane) && IsValid(Crane->CargoActor))
+            DeferredCargo.Add(Crane->CargoActor.Get());
+        for(const auto& Box:DeferredCargo) if(Box.IsValid()) Box->BeginVisualFrame();
+    }
     for(const auto& Crane:Equipment) Crane->DeferRopeVisuals(true);
     ON_SCOPE_EXIT
     {
-        if(!FTerminalReplay::IsAdvancingPhysics() || DeferArtwork) for(const auto& Box:ShipContainers) if(IsValid(Box))
-        {
-            if(!FTerminalReplay::IsAdvancingPhysics() && Box->LocationOwner==ECargoOwner::Ship && !Box->GetAttachParentActor()) { UpdateCargoMotion(Box); Box->ApplySecuredMotionFraction(1.); }
-            if(DeferArtwork) Box->EndVisualFrame();
-        }
+        for(const auto& Box:DeferredCargo) if(Box.IsValid()) Box->EndVisualFrame();
         if(!FTerminalReplay::IsAdvancingPhysics())
-            for(const auto& Crane:Equipment) Crane->DeferRopeVisuals(false);
+            PublishCargoPresentation();
         bDeferringVisuals=false;
         ExportDashboard(false);
         if(Fault.IsEmpty()) ApplyFreeCargoWind();
@@ -2929,6 +3305,9 @@ void APortSiteLogistics::Advance(float Dt,bool Paused)
 
 void APortSiteLogistics::SynchronizeShipCollision(const FBox& Query,double ControlFraction)
 {
+    // Sea OFF: the initialization/transition pose commit made the fixed scene
+    // query-correct. Do not walk bay candidates at every sensor/control sample.
+    if(bStaticShipCollisionReady && !FrameSeaState.bSeaMotionEnabled) return;
     PortSimPerformance::FScope Timing(TEXT("ship_query_sync"));
     auto Sync=[&](APortContainerActor* Box)
     {
@@ -3033,7 +3412,6 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
 {
     PortSimPerformance::FScope Profile(TEXT("traffic_step"));
     if (!bReady) return;
-    ON_SCOPE_EXIT { AdvanceEquipmentPerformance(Dt,Paused); };
     if(!Paused && Fault.IsEmpty())
     {
         SimulationTime+=Dt;
@@ -3043,15 +3421,21 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
     {
         const auto* Crane=Equipment[YardCraneCount+STS].Get();
         if(!Crane->IsWaitingForAGV()) continue;
-        for(auto& C:Manifest) if(C.Actor.Get()==Crane->CargoActor)
-        { C.STSWaitingForVehicleSeconds+=Dt; break; }
+        int32 Index=PreparedCargo[STS];
+        auto Matches=[&](int32 I){return Manifest.IsValidIndex(I) && Manifest[I].Actor.Get()==Crane->CargoActor;};
+        if(!Matches(Index) && Jobs.IsValidIndex(STSOwners[STS]))
+        {
+            const auto& Job=Jobs[STSOwners[STS]];
+            Index=Matches(Job.Cargo)?Job.Cargo:Job.ExtraCargo;
+        }
+        if(!Matches(Index)) Index=Manifest.IndexOfByPredicate([&](const FSiteShipCargo& C){return C.Actor.Get()==Crane->CargoActor;});
+        if(Manifest.IsValidIndex(Index)) Manifest[Index].STSWaitingForVehicleSeconds+=Dt;
     }
     for(auto& Job:Jobs) if(Job.Stage) { Job.Time+=Dt; if(Paused) Job.PausedSeconds+=Dt; }
     Freeze(Paused || !Fault.IsEmpty());
     if (Paused || !Fault.IsEmpty())
     { for(const auto& Crane:Equipment) Crane->Advance(Dt,true); return; }
     TrafficClock+=Dt;
-    RefreshAGVIncidentControl();
     if (LastProgressDelivered!=Delivered) { NoProgressTime=0; LastProgressDelivered=Delivered; }
     else NoProgressTime+=Dt;
     if (NoProgressTime>500)
@@ -3067,6 +3451,28 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
     }
     for (const auto& Crane:Equipment)
     {
+        if(!Crane->bSTS && !Crane->IsBusy())
+        {
+            bool Approaching=false;
+            for(const auto& Job:Jobs)
+                if(Job.bRMGReserved && !Job.bYardReleased &&
+                    (Job.Stage==1 || Job.Stage==2 || Job.Stage==3 || Job.Stage==6 || Job.Stage==9) &&
+                    Equipment.IsValidIndex(Job.RMG) && Equipment[Job.RMG]==Crane &&
+                    Yard.IsValidIndex(Job.Slot) && Job.ExportIndex==INDEX_NONE)
+                { Approaching=Crane->PrepareRMGApproach(YardHandover(Yard[Job.Slot])); break; }
+            if(!Approaching)
+                for(int32 S=0;S<PreparedCargo.Num();++S)
+                {
+                    const int32 Cargo=PreparedCargo[S];
+                    if(!Manifest.IsValidIndex(Cargo)) continue;
+                    const int32 Slot=Manifest[Cargo].PlannedSlot;
+                    if(!Yard.IsValidIndex(Slot)) continue;
+                    const int32 RMG=Yard[Slot].Crane;
+                    if(Equipment.IsValidIndex(RMG) && Equipment[RMG]==Crane)
+                    { Approaching=Crane->PrepareRMGApproach(YardHandover(Yard[Slot])); break; }
+                }
+            if(!Approaching) Crane->CancelRMGApproach();
+        }
         const int32 PreviousRecoveries=Crane->TotalPickupRecoveryEvents;
         // The central berth advances its reserved RMG in TickRMGTransfer.
         if (CentralReservation==INDEX_NONE || Crane!=CentralCrane(CentralReservation)) Crane->Advance(Dt,false);
@@ -3182,6 +3588,7 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             if (Drive(Lane,Dt)) Job.Stage=8;
             break;
         case 8:
+            if(Job.bDepotStandbyReservation) { if(!CraneAvailable(YardCraneCount+Job.STS)) Job=FSiteTransfer(); break; }
             // A failed STS must not strand an unused standby and its unlifted
             // placeholder. Leave the bay using the existing directed exit road.
             if(!CraneAvailable(YardCraneCount+Job.STS))
@@ -3190,7 +3597,7 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
                 const auto Saved=Job;
                 Job.Stage=FSiteTransfer::ReturnToStandby;
                 if(!PlanRoadRoute(Lane,false)) {Job=Saved;break;}
-                NextVehicles[S]=INDEX_NONE;
+                if(NextVehicles[S]==Lane) NextVehicles[S]=INDEX_NONE;
                 if(PreparedCargo[S]!=INDEX_NONE && !PreparedStarted[S])
                 { Manifest[PreparedCargo[S]].State=0;PreparedCargo[S]=INDEX_NONE;--Dispatched; }
                 Job.Cargo=INDEX_NONE;Job.Actor=nullptr;
@@ -3200,23 +3607,14 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             // Geometric reservations provide admission per junction; there is
             // no additional vessel-wide gate between unrelated road segments.
             if (!Drive(Lane,Dt)) break;
-            if(Vehicle->bIncidentHandoverHold) {Job.EquipmentDowntimeSeconds+=Dt;break;}
             if(Job.bYardAdmissionSuspended) { Vehicle->SetFMSHold(true); break; }
             // Stay in the arrival stage until a healthy crane can bind the
             // actual deck target. Repair must not skip this landing handshake.
-            if(!CraneAvailable(YardCraneCount+Job.STS) || NeedsSTSPickupRebind(Lane)) { Vehicle->SetFMSHold(true); break; }
+            if(!CraneAvailable(YardCraneCount+Job.STS)) { Vehicle->SetFMSHold(true); break; }
             if (!Vehicle->GetActorLocation().Equals(TransferQuay(Job),AGVReference::DockingAccuracyCm) || Vehicle->Speed>.1f)
             { Stop(TEXT("AGV did not stop at its cargo-specific STS handover")); return; }
-            {
-                auto* Crane=Equipment[YardCraneCount+Job.STS].Get();
-                if(Crane->CargoActor.Get()!=Cargo || Crane->GetHandoverVehicle()!=Vehicle ||
-                    !Crane->SetAGVLandingTarget(Vehicle->CargoPosition()))
-                {
-                    Stop(FString::Printf(TEXT("STS could not accept its AGV pad before descent: STS%d AGV%d expected=%s active=%s crane_stage=%d"),
-                        Job.STS+1,Vehicle->VehicleID,*GetNameSafe(Cargo),*GetNameSafe(Crane->CargoActor.Get()),Crane->Stage));
-                    return;
-                }
-            }
+            if(!Equipment[YardCraneCount+Job.STS]->SetAGVLandingTarget(Vehicle->CargoPosition()))
+            { Stop(TEXT("STS could not accept its AGV pad before descent")); return; }
             Equipment[YardCraneCount+Job.STS]->SetDestinationReady(true);
             Job.Stage=1; break;
         case 1:
@@ -3225,14 +3623,8 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             // yard selection starts, without delaying the STS if none is free yet.
             if (Job.Slot==INDEX_NONE && Equipment[YardCraneCount+Job.STS]->Stage>=4) ReserveYard(Lane);
             if (Equipment[YardCraneCount+Job.STS]->IsBusy()) break;
-            if (!Cargo || Cargo->LocationOwner!=ECargoOwner::Yard ||
-                !Cargo->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>0)
-            {
-                Stop(FString::Printf(TEXT("STS / AGV handover alignment: STS%d AGV%d cargo=%s position=%s deck=%s"),
-                    Job.STS+1,Vehicle->VehicleID,*GetNameSafe(Cargo),Cargo?*Cargo->GetActorLocation().ToCompactString():TEXT("missing"),
-                    *Vehicle->CargoPosition().ToCompactString()));
-                return;
-            }
+            if (!Cargo || !Cargo->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>0)
+            { Stop(TEXT("STS / AGV handover alignment")); return; }
             Cargo->GetBody()->SetSimulatePhysics(false);
             // The physical landing check accepts up to 10 cm. Resolve that
             // remaining contact offset onto the AGV deck datum before attaching,
@@ -3242,7 +3634,7 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             Cargo->AttachToComponent(Vehicle->GetRootComponent(),FAttachmentTransformRules::KeepWorldTransform);
             Cargo->SetActorLocationAndRotation(Vehicle->CargoPosition(),Vehicle->GetActorRotation(),false,nullptr,
                 ETeleportType::TeleportPhysics);
-            Cargo->LocationOwner=ECargoOwner::AGV;
+            Cargo->SetLocationOwner(ECargoOwner::AGV);
             Vehicle->SetPayload(Cargo->MassKg);
             if(!Vehicle->PayloadWithinReferenceLimit())
             { Stop(TEXT("AGV payload exceeds supplied 65 t reference limit")); return; }
@@ -3287,17 +3679,12 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
         {
             if(Equipment[YardCraneCount+Job.STS]->IsBusy()) break;
             auto& Extra=Manifest[Job.ExtraCargo]; auto* Second=Extra.Actor.Get();
-            if(!Second || Second->LocationOwner!=ECargoOwner::Yard ||
-                !Second->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>0)
-            {
-                Stop(FString::Printf(TEXT("Second 20ft STS/AGV handover alignment: STS%d AGV%d cargo=%s"),
-                    Job.STS+1,Vehicle->VehicleID,*GetNameSafe(Second)));
-                return;
-            }
+            if(!Second || !Second->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>0)
+            { Stop(TEXT("Second 20ft STS/AGV handover alignment")); return; }
             Second->GetBody()->SetSimulatePhysics(false);
             Second->SetActorLocationAndRotation(Vehicle->CargoPosition(),Vehicle->GetActorRotation(),false,nullptr,ETeleportType::TeleportPhysics);
             Second->AttachToComponent(Vehicle->GetRootComponent(),FAttachmentTransformRules::KeepWorldTransform);
-            Second->LocationOwner=ECargoOwner::AGV; Extra.HandoverMask|=1;
+            Second->SetLocationOwner(ECargoOwner::AGV); Extra.HandoverMask|=1;
             Extra.STSHandoverAt=SimulationTime; Extra.STSServiceSeconds=Equipment[YardCraneCount+Job.STS]->LastJobSeconds;
             Vehicle->SetPayload(Cargo->MassKg+Second->MassKg);
             if(!Vehicle->PayloadWithinReferenceLimit()) { Stop(TEXT("Paired AGV payload exceeds reference")); return; }
@@ -3325,7 +3712,6 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
                 FinishedRoadSegments.Remove(ID);
                 break;
             }
-            if(Vehicle->bIncidentHandoverHold) {Job.EquipmentDowntimeSeconds+=Dt;break;}
             if(LaneCount!=9 && Job.ExtraCargo==INDEX_NONE)
                 YardApproachOwners[YardApproachKey(Yard[Job.Slot])]=INDEX_NONE;
             // Keep the twist locks engaged until the RMG actually picks up the box.
@@ -3337,7 +3723,21 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             Job.Stage=4; break;
         case 4:
         {
-            if (Equipment[Job.RMG]->IsBusy()) break;
+            if (Equipment[Job.RMG]->IsBusy())
+            {
+                if(!Job.bEarlyRMGReturn && CanStartEmptyRMGReturn(Lane))
+                {
+                    Job.Stage=5;
+                    if(PlanRoadRoute(Lane,false))
+                    {
+                        Job.bEarlyRMGReturn=true; Vehicle->SetPayload(0);
+                        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_RMG_EARLY_RETURN: V%d RMG%d C%d"),Vehicle->VehicleID,Job.RMG+1,Manifest[Job.Cargo].ID);
+                    }
+                    Job.Stage=4;
+                }
+                if(Job.bEarlyRMGReturn) { Job.Stage=5; Drive(Lane,Dt); Job.Stage=4; }
+                break;
+            }
             // Multiple empty returns may leave different RMGs together.  Their
             // selected south/central/north roads and intersections are guarded
             // by the same segment reservations and LiDAR checks as loaded AGVs.
@@ -3346,6 +3746,8 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             Yard[Job.Slot].Occupied=true;
             Cargo->GetBody()->SetSimulatePhysics(false);
             Cargo->SetActorLocation(Yard[Job.Slot].Position);
+            // Only after the existing placement/settling checks and final pose.
+            Cargo->GetBody()->SetMobility(EComponentMobility::Static);
             PlacedContainers.Add(Cargo);
             Manifest[Job.Cargo].HandoverMask|=4;
             Manifest[Job.Cargo].State=2; ++Delivered; ++Vehicle->CompletedJobs;
@@ -3389,6 +3791,7 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             }
             Vehicle->ActiveDeckOffsetCm=0;
             Job.Actor=nullptr;
+            if(Job.bEarlyRMGReturn) { Job.Stage=5; break; }
             AssignReturnSTS(Lane);
             if(!Fault.IsEmpty()) return;
             PrepareRoute(Lane,true); Job.Stage=5; break;
@@ -3426,6 +3829,8 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
 
 void APortSiteLogistics::ResetLogistics()
 {
+    ResetEquipmentPerformance();
+    InvalidateShipRemaining();
     RebuildCargoActivity();
     PreviousCargoMotions.Reset(); CurrentCargoMotions.Reset();
     if (!bReady) return;
@@ -3434,7 +3839,7 @@ void APortSiteLogistics::ResetLogistics()
     DashboardControlSession=FGuid::NewGuid().ToString(EGuidFormats::Digits);
     IncidentRuns.Reset();IncidentClock=0;bIncidentInputUsed=false;
     for(auto& R:IncidentRoadClosures)if(R.Value.Marker.IsValid())R.Value.Marker->Destroy();
-    IncidentRoadClosures.Reset();IncidentRouteWaiting.Reset();IncidentNextRouteAttempt.Reset();NextIncidentYardPlanAt=0.;
+    IncidentRoadClosures.Reset();IncidentRouteWaiting.Reset();IncidentNextRouteAttempt.Reset();
     IncidentBlockedYardSlots.Reset();
     for(const auto& K:Equipment){K->bIncidentPickupFailure=K->bIncidentPlacementFailure=false;K->IncidentFaults.Reset();K->IncidentResponses.Reset();}
     DashboardCommandResults.Reset(); SeenDashboardCommands.Reset(); RecoveryEvents.Reset(); WorkerImpacts.Reset(); RecoverySequence=0; NextControlPoll=0;
@@ -3454,7 +3859,7 @@ void APortSiteLogistics::ResetLogistics()
         Actor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
         Actor->GetBody()->SetSimulatePhysics(false);
         Actor->SetActorLocationAndRotation(Yard[Booking.PlannedSlot].Position,FRotator(0,90,0),false,nullptr,ETeleportType::TeleportPhysics);
-        Actor->LocationOwner=ECargoOwner::Yard;
+        Actor->SetLocationOwner(ECargoOwner::Yard);
         Yard[Booking.PlannedSlot].Occupied=true;
         Booking.State=0; Booking.HandoverMask=0;
     }
@@ -3467,7 +3872,7 @@ void APortSiteLogistics::ResetLogistics()
         FVector Position=Cargo.Transform.GetLocation(),Velocity=FVector::ZeroVector,Acceleration=FVector::ZeroVector,Jerk=FVector::ZeroVector;FQuat Rotation=Cargo.Transform.GetRotation();
         ResolveVesselTransform(Cargo,Position,Rotation,Velocity,Acceleration,Jerk);
         Actor->SetSecuredVesselMotion(Position,Rotation,Velocity,Acceleration,Jerk);
-        Actor->LocationOwner=ECargoOwner::Ship;
+        Actor->SetLocationOwner(ECargoOwner::Ship);
         Cargo.State=0; Cargo.HandoverMask=0;
         Cargo.STSHandoverAt=-1; Cargo.STSServiceSeconds=0;
         Cargo.STSWaitingForVehicleSeconds=0;
@@ -3495,8 +3900,10 @@ void APortSiteLogistics::ResetLogistics()
 
 int32 APortSiteLogistics::ShipRemaining() const
 {
+    if(!bShipRemainingDirty && CachedShipManifestCount==Manifest.Num()) return CachedShipRemaining;
     int32 Count=0;
     for (const auto& Cargo:Manifest) Count+=Cargo.Actor.IsValid() && Cargo.Actor->LocationOwner==ECargoOwner::Ship;
+    CachedShipRemaining=Count; CachedShipManifestCount=Manifest.Num(); bShipRemainingDirty=false;
     return Count;
 }
 int32 APortSiteLogistics::InTransit() const { return Manifest.Num()-ShipRemaining()-Delivered; }
@@ -3745,6 +4152,13 @@ bool APortSiteLogistics::Validate(FString& Error) const
             { Error=TEXT("Charging outside stationary assigned bay"); return false; }
             continue;
         }
+        if(Job.bDepotStandbyReservation)
+        {
+            if(Job.Stage!=8 || Job.Actor.IsValid() || Job.Cargo!=INDEX_NONE || Job.STS<0 || Job.STS>=LaneCount ||
+                Vehicles[Lane]->Speed>.1f || !Vehicles[Lane]->GetActorLocation().Equals(FleetPark(Lane),AGVReference::DockingAccuracyCm+1.f))
+            { Error=TEXT("Second STS reservation must remain empty in its own depot bay"); return false; }
+            continue;
+        }
         if (Job.Stage==7 || Job.Stage==8)
         {
             if (!NextVehicles.IsValidIndex(Job.STS) || NextVehicles[Job.STS]!=Lane ||
@@ -3759,17 +4173,15 @@ bool APortSiteLogistics::Validate(FString& Error) const
             { Error=TEXT("Queued AGV moved without a road reservation"); return false; }
             continue;
         }
-        const bool HeldForIncidentRoute=IncidentRouteWaiting.Contains(Lane)&&Job.Route.IsEmpty()&&
-            Vehicles[Lane]->Speed<=.1f&&Vehicles[Lane]->Sensors.bFMSHold;
         if(Job.ReturnSTS!=INDEX_NONE &&
             (Job.Stage!=5 || NextVehicles[Job.ReturnSTS]!=Lane || PreparedCargo[Job.ReturnSTS]!=Job.ReturnCargo ||
-                Job.Actor.IsValid() || (!HeldForIncidentRoute&&(Job.Route.IsEmpty()||!Job.Route.Last().Equals(QueueQuay(Job.ReturnSTS),.1f)))))
+                Job.Actor.IsValid() || Job.Route.IsEmpty() || !Job.Route.Last().Equals(QueueQuay(Job.ReturnSTS),.1f)))
         { Error=TEXT("Invalid direct STS return assignment"); return false; }
         if (JobCargo.Contains(Job.Cargo)) { Error=TEXT("Duplicate job cargo"); return false; }
         JobCargo.Add(Job.Cargo);
         if (!Manifest.IsValidIndex(Job.Cargo)) { Error=TEXT("Missing job manifest entry"); return false; }
         const FVector Handover=TransferQuay(Job);
-        if (Job.Stage==6 && !HeldForIncidentRoute && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(Handover,.1f)))
+        if (Job.Stage==6 && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(Handover,.1f)))
         { Error=TEXT("AGV approach does not end at the cargo-specific handover"); return false; }
         if ((Job.Stage==1 || Job.Stage==2 || Job.Stage==10) &&
             (!Vehicles[Lane]->GetActorLocation().Equals(Handover,AGVReference::DockingAccuracyCm) || Vehicles[Lane]->Speed>.1f))
@@ -3792,7 +4204,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
         { Error=TEXT("Invalid suspended yard admission at failed STS pickup"); return false; }
         if(Job.bYardAdvanceBooking &&
             ((Job.Stage!=6 && Job.Stage!=1 && Job.Stage!=2 && Job.Stage!=10) || !Yard.IsValidIndex(Job.Slot) ||
-            Job.bRMGReserved || Job.bYardReleased || !SlotAssigned[Job.Slot]))
+            Job.bYardReleased || !SlotAssigned[Job.Slot]))
         { Error=TEXT("Advance yard booking escaped its STS-side holding stages"); return false; }
         if(Job.bYardAdvanceBooking)
         {
@@ -3874,10 +4286,15 @@ bool APortSiteLogistics::Validate(FString& Error) const
         const auto* Crane=Equipment[YardCraneCount+STS].Get();
         if(!Crane->IsBusy()) continue;
         const int32 AssignedVehicle=STSOwners[STS];
+        const int32 Prepared=PreparedCargo[STS];
+        if(AssignedVehicle==INDEX_NONE && PreparedStarted[STS] && Manifest.IsValidIndex(Prepared) &&
+            Manifest[Prepared].State==1 && Manifest[Prepared].Actor.Get()==Crane->CargoActor &&
+            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=4) continue;
         if(!Jobs.IsValidIndex(AssignedVehicle) || Jobs[AssignedVehicle].Slot==INDEX_NONE ||
             (Jobs[AssignedVehicle].Actor.Get()!=Crane->CargoActor &&
                 (!Manifest.IsValidIndex(Jobs[AssignedVehicle].ExtraCargo) || Manifest[Jobs[AssignedVehicle].ExtraCargo].Actor.Get()!=Crane->CargoActor)))
-        { Error=TEXT("STS started pickup without its AGV and downstream admission"); return false; }
+        { Error=FString::Printf(TEXT("STS%d pickup admission mismatch: owner=%d prepared=%d started=%d stage=%d landing=%d cargo=%s"),
+            STS+1,AssignedVehicle,Prepared,PreparedStarted[STS]?1:0,Crane->Stage,Crane->IsDestinationReady()?1:0,*GetNameSafe(Crane->CargoActor)); return false; }
     }
     return true;
 }
@@ -3936,7 +4353,6 @@ void APortSiteLogistics::BeginReport()
 {
     SimulationTime=0;
     BeginIncidentMeasurement();
-    ResetEquipmentPerformance();
     NextDashboardWall=0;
     for(int32 I=0;I<3;++I) VesselStarted[I]=VesselUnloaded[I]=VesselPlaced[I]=-1;
     ReportBase=FPaths::ProjectSavedDir()/TEXT("Results")/TEXT("Site_")+FGuid::NewGuid().ToString(EGuidFormats::Digits);

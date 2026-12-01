@@ -7,6 +7,9 @@ namespace AGVDispatchPolicy
 {
     constexpr double CruiseSpeedCmPerSecond=600.;
     constexpr double FairnessSecondsPerExtraJob=12.;
+    constexpr double ArrivalLeadSeconds=30.,DispatchSpeedCmPerSecond=500.;
+    inline bool ShouldPrestage(double Handover,double Arrival)
+    { return FMath::IsFinite(Handover) && FMath::IsFinite(Arrival) && Handover>=0. && Arrival>=0. && Arrival<MAX_dbl && Arrival+ArrivalLeadSeconds>=Handover; }
 
     // Oldest physically accessible request wins among executable work. A
     // blocked request never prevents a different ready yard/RMG from working.
@@ -62,9 +65,10 @@ namespace AGVDispatchPolicy
             // Odd/even rows have different exit ends; the old quay parking
             // estimate understated this detour and favoured distant idle AGVs.
             const double ExitY=TerminalLayout::AGVStandbyExitY(DepotBay);
-            const double ExitX=TerminalLayout::SiteCmX(14000.f);
+            const double ExitX=TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX);
             return FMath::Abs(From.Y-ExitY)+FMath::Abs(From.X-ExitX)+
-                FMath::Abs(ExitY-Target.Y)+FMath::Abs(ExitX-Target.X);
+                FMath::Abs(ExitY-TerminalLayout::AGVDepotAccessY)+FMath::Abs(ExitX-TerminalLayout::SiteCmX(14000.f))+
+                FMath::Abs(TerminalLayout::AGVDepotAccessY-Target.Y)+FMath::Abs(TerminalLayout::SiteCmX(14000.f)-Target.X);
         }
         const double ParkAisleX=TerminalLayout::SiteCmX(TerminalLayout::AGVParkAisleX(0));
         const double BerthApproachX=TerminalLayout::SiteCmX(TerminalLayout::AGVBerthApproachX);

@@ -144,9 +144,19 @@ void APortWorkingCrane::Configure(int32 Number,bool bQuayside,FVector Source,FVe
 FVector APortWorkingCrane::Local(FVector World) const { return Orientation.UnrotateVector(World-Home); }
 FVector APortWorkingCrane::HeadPosition() const { return Home+Orientation.RotateVector(Head+SuspendedOffset); }
 
+bool APortWorkingCrane::EnsureTransferHeight(float WorldSpreaderZ)
+{
+    const float Required=Local(FVector(Home.X,Home.Y,WorldSpreaderZ)).Z;
+    if(Required>STSProfile.LiftAboveRail)
+    { Stop(TEXT("Cargo clearance exceeds crane mechanical lifting height")); return false; }
+    SafeZ=FMath::Max(SafeZ,Required);
+    return true;
+}
+
 void APortWorkingCrane::ResetOperation()
 {
     if (!bConfigured) return;
+    Production=FPortCraneProduction();
     for(double& Seconds:CompletedStageSeconds) Seconds=0;
     CompletedAGVWaitSeconds=0;
     FaultType=EPortCraneFault::None; RecoveryStatus.Empty(); bRailSafetyHold=false;
@@ -161,7 +171,11 @@ void APortWorkingCrane::ResetOperation()
         if (IsValid(CargoActor)) CargoActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
         CargoActor=nullptr; bJobActive=bCarrying=bPaused=bResumePhysics=false; bDestinationReady=true;
         SourceSlot=Stage=CompletedJobs=0; Fault.Empty(); Speed=StageTime=SettleTime=0;
-        Head=Local(Slots[0]); Head.Z=SafeZ; JobStartHead=Head; StageHoldTarget=Head; UpdateParts();
+        // Park an idle STS over its quay handover pad, not inside a tall ship
+        // stack at the source X. RMG keeps its existing source-side home pose.
+        Head=Local(Slots[bSTS?1:0]);
+        if(bSTS) Head.Y=0; // Retain the crane's configured rail home position.
+        Head.Z=SafeZ; JobStartHead=Head; StageHoldTarget=Head; UpdateParts();
         for (const auto& Pad:Pads) { Pad->SetCollisionEnabled(ECollisionEnabled::NoCollision); Pad->SetVisibility(false); }
         return;
     }
@@ -173,7 +187,7 @@ void APortWorkingCrane::ResetOperation()
     Body->SetSimulatePhysics(true);
     Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
     Body->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
-    CargoActor->LocationOwner=bSTS?ECargoOwner::Ship:ECargoOwner::Yard;
+    CargoActor->SetLocationOwner(bSTS?ECargoOwner::Ship:ECargoOwner::Yard);
     SourceSlot=Stage=CompletedJobs=0;
     bCarrying=bPaused=bResumePhysics=false;
     Fault.Empty(); Speed=StageTime=0; SettleTime=0;
@@ -378,6 +392,11 @@ FVector2D APortWorkingCrane::RailWorkInterval() const
 {
     float Low=GantryWorldY(),High=Low;
     if(bFaultEvacuating) { Low=FMath::Min(Low,FaultEvacuationTargetY); High=FMath::Max(High,FaultEvacuationTargetY); }
+    if(bRMGApproach && !IsEquipmentUnavailable())
+    {
+        const float TargetY=(Home+Orientation.RotateVector(RMGApproachTarget)).Y;
+        Low=FMath::Min(Low,TargetY); High=FMath::Max(High,TargetY);
+    }
     if(bJobActive && !IsEquipmentUnavailable()) for(const FVector& Slot:Slots)
     { Low=FMath::Min(Low,float(Slot.Y)); High=FMath::Max(High,float(Slot.Y)); }
     return FVector2D(Low,High);
@@ -390,7 +409,7 @@ void APortWorkingCrane::Advance(float Dt,bool bGlobalPaused)
     if(IncidentFaults.Contains(TEXT("equipment_failure"))&&FaultType!=EPortCraneFault::EquipmentUnavailable&&(Fault.IsEmpty()||IsEquipmentUnavailable()))SetEquipmentFailure(true);
     PortSimPerformance::FScope Profile(TEXT("crane_advance"));
     if(!FMath::IsFinite(Dt) || Dt<=0) { if(Dt==0)AdvanceStep(0,bGlobalPaused);return; }
-    if(!bJobActive) { AdvanceStep(Dt,bGlobalPaused); return; }
+    if(!bJobActive && !bRMGApproach) { AdvanceStep(Dt,bGlobalPaused); return; }
     // A render frame can cover a large simulation interval at low FPS/high speed.
     // Substep observations and the state machine too, not just the physical plant.
     const int32 Steps=CraneSimulationSteps::Count(Dt,60.);
@@ -427,10 +446,31 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
 {
     if (!bConfigured) return;
     SimulationTime+=Dt;
+    if(!bGlobalPaused)
+    {
+        Production.Clock+=Dt;
+        if(Production.FirstLockAt>=0. && (!bEnabled || !Fault.IsEmpty() || bFaultEvacuating || bRailSafetyHold))
+            Production.DelaySeconds+=Dt;
+        if(!bSTS && IsProductivelyWorking()) Production.OperatingSeconds+=Dt;
+    }
     AdvanceFailureRecovery(Dt,bGlobalPaused);
     if(bJobActive) { JobSeconds+=Dt; if(bGlobalPaused || !bEnabled || !Fault.IsEmpty()) PausedSeconds+=Dt; }
     SetOperationPaused(bGlobalPaused || !bEnabled || !Fault.IsEmpty());
-    if (bPaused || !bJobActive) return;
+    if (bPaused) return;
+    if(!bJobActive)
+    {
+        if(!bRMGApproach) return;
+        SampleSTS();
+        if(!Observation.IsFresh(SimulationTime,STSProfile.SensorMaxAge))
+        { Stop(TEXT("RMG approach sensor observation invalid/stale"),EPortCraneFault::SensorUnavailable); return; }
+        if(!Observation.bCraneClear)
+        { Stop(TEXT("RMG crane collision clearance violated")); return; }
+        // Retract vertically before empty travel; never descend to an absent AGV.
+        const FVector Target=bRMGApproachRaised?RMGApproachTarget:
+            FVector(StageHoldTarget.X,StageHoldTarget.Y,SafeZ);
+        if(MoveSTS(Target,Dt)) bRMGApproachRaised=true;
+        return;
+    }
     if(Stage>=0 && Stage<8) JobStageSeconds[Stage]+=Dt;
     if(IsWaitingForAGV()) JobAGVWaitSeconds+=Dt;
     AdvanceTelescope(Dt);
@@ -554,13 +594,30 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
     case 1: Target=FVector(Source.X,Source.Y,SafeZ); break;
     case 2: Target=Source+FVector(0,0,WorkingCrane::LiftOffset); break;
     case 3: Target=FVector(Source.X,Source.Y,SafeZ); break;
-    case 4: Target=FVector(Destination.X,Destination.Y,SafeZ); break;
+    case 4:
+        Target=FVector(Destination.X,Destination.Y,SafeZ);
+        if(bSTS && bCarrying && IsValid(HandoverAGV))
+        {
+            const FVector Landing=Destination+Orientation.UnrotateVector(
+                Observation.SpreaderPosition-Observation.CargoPosition);
+            if(FVector::Dist2D(Local(Observation.SpreaderPosition),Landing)<=500.f)
+            {
+                constexpr float PrelandingClearanceCm=200.f;
+                Target=Landing+FVector(0,0,PrelandingClearanceCm);
+            }
+        }
+        break;
     case 5:
         // Pickup retains the achieved coupling offset. Compensate it from
         // measurements so the cargo, rather than an ideal head centre, lands on the AGV.
         Target=Destination+Orientation.UnrotateVector(Observation.SpreaderPosition-Observation.CargoPosition);
         break;
-    case 6: Target=FVector(Destination.X,Destination.Y,SafeZ); break;
+    case 6:
+        // A discharge AGV only needs clearance above its load. The next job's
+        // initial lift will finish retracting the empty spreader to SafeZ.
+        if(CanFinishSTSRetraction())
+        { Stage=7; StageTime=SettleTime=0; return; }
+        Target=FVector(Destination.X,Destination.Y,SafeZ); break;
     case 7:
         SettleTime+=Dt;
         if (!bAGVHandoverComplete && SettleTime<1.5f) return;
@@ -587,6 +644,7 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
         JobAGVWaitSeconds=0;
         if (bExternalJobs) { bJobActive=false; CargoActor=nullptr; Stage=0; StageTime=SettleTime=0; return; }
         SourceSlot=1-SourceSlot; Stage=0; StageTime=SettleTime=0;
+        Production.MoveCounted=false;
         {Pickup=FSTSPickupController();for(double& Progress:LockProgress)Progress=0;}
         return;
     default: Stop(TEXT("Invalid job stage")); return;
@@ -623,13 +681,31 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
         Body->BodyInstance.SetBodyTransform(ReleasePose,ETeleportType::TeleportPhysics,false);
         Body->SetPhysicsLinearVelocity(FVector::ZeroVector);
         Body->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
-        CargoActor->LocationOwner=bSTS && (bReverseTransfer || (1-SourceSlot)==0)?ECargoOwner::Ship:ECargoOwner::Yard;
+        CargoActor->SetLocationOwner(bSTS && (bReverseTransfer || (1-SourceSlot)==0)?ECargoOwner::Ship:ECargoOwner::Yard);
         }
         bCarrying=false;
+        RecordProductionRelease();
     }
     StageHoldTarget=Head+SuspendedOffset;
     ++Stage; StageTime=SettleTime=0;
     SampleSTS(true);
+}
+
+bool APortWorkingCrane::CanFinishSTSRetraction() const
+{
+    if(!bSTS || !bExternalJobs || !AGVAtDestination() || Stage!=6 || bCarrying ||
+        !IsValid(CargoActor) || !IsValid(HandoverAGV) ||
+        !Observation.IsFresh(SimulationTime,STSProfile.SensorMaxAge)) return false;
+    for(int32 I=0;I<4;++I)
+        if(CornerLocked[I] || Observation.Locked[I] || Pickup.RequestLocks[I]) return false;
+    // World bounds include the current cargo tilt and telescoped spreader size.
+    const FBox CargoBounds=CargoActor->GetBody()->Bounds.GetBox();
+    FBox SpreaderBounds=Spreader->Bounds.GetBox();
+    SpreaderBounds+=SpreaderCenter->Bounds.GetBox();
+    for(const auto& Part:TelescopeArms) SpreaderBounds+=Part->Bounds.GetBox();
+    for(const auto& Part:SpreaderEndBeams) SpreaderBounds+=Part->Bounds.GetBox();
+    for(const auto& Part:TwistLocks) SpreaderBounds+=Part->Bounds.GetBox();
+    return SpreaderBounds.Min.Z>=CargoBounds.Max.Z+50.f;
 }
 
 bool APortWorkingCrane::ValidateOperation(FString& Error) const
@@ -719,6 +795,23 @@ bool APortWorkingCrane::IsWaitingForAGV() const
             (Local(Slots[1-SourceSlot])-(Head+SuspendedOffset)).Size2D()<=STSProfile.LandingTolerance));
 }
 
+bool APortWorkingCrane::PrepareRMGApproach(FVector WorldTarget)
+{
+    if(bSTS || !bConfigured || !bExternalJobs || bJobActive || RetainsLoad() || !Fault.IsEmpty() || !STSProfile.bReady) return false;
+    const FVector LocalTarget=Local(WorldTarget);
+    const FVector Target(LocalTarget.X,LocalTarget.Y,SafeZ);
+    if(!STSProfile.ContainsTarget(Target)) return false;
+    if(!bRMGApproach || !RMGApproachTarget.Equals(Target,.01f))
+    {
+        bRMGApproachRaised=false;
+        StageHoldTarget=Head+SuspendedOffset;
+        Stage=0; StageTime=SettleTime=0;
+        RMGApproachTarget=Target;
+        bRMGApproach=true;
+    }
+    return true;
+}
+
 bool APortWorkingCrane::AssignCargo(APortContainerActor* Cargo,FVector Source,FVector Destination,bool SourceSupport,bool DestinationSupport,APortAGVActor* HandoverVehicle,bool ReverseTransfer)
 {
     // Dispatch can choose an otherwise passive box in the middle of a frame.
@@ -735,6 +828,12 @@ bool APortWorkingCrane::AssignCargo(APortContainerActor* Cargo,FVector Source,FV
         { Stop(TEXT("Source/destination outside reference crane working envelope")); return false; }
     }
     ClearSTSState(); HandoverAGV=HandoverVehicle; bReverseTransfer=ReverseTransfer;
+    Production.MoveCounted=false;
+    Production.Rehandle=!bSTS && Cargo->LocationOwner==ECargoOwner::Yard && DestinationSupport;
+    // A transfer setting is not a ceiling for high-tier pickup. Raise it
+    // before approach, including clearance for the suspended box's bottom.
+    if(bSTS && !EnsureTransferHeight(FMath::Max(Source.Z,Destination.Z)+
+        WorkingCrane::LiftOffset+Cargo->ExternalDimensionsCm.Z+100.f)) return false;
     CargoActor=Cargo; Slots[0]=Source; Slots[1]=Destination; SourceSlot=Stage=0;
     TelescopeTargetLengthCm=Cargo->ExternalDimensionsCm.Y;
     bDestinationReady=true;

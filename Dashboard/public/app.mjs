@@ -1,5 +1,5 @@
 import {formatDuration} from './metrics.mjs';
-import {renderEquipmentPerformance} from './equipment-performance.mjs';
+import {renderEquipmentPerformance,performanceColumnsFor} from './equipment-performance.mjs';
 import {renderFrictionDetails} from './friction-view.mjs';
 import {renderRSPhysics} from './rs-physics-view.mjs';
 import {renderAGVPhysics,renderAGVSensors} from './agv-physics-view.mjs';
@@ -10,7 +10,7 @@ import {controlPanel,impactFeed,workerImpactDetails} from './control-view.mjs';
 import {renderTerminalOverview} from './terminal-map.mjs';
 import {renderEnvironment,renderWeatherOverview} from './environment-view.mjs';
 import {renderSTSWind} from './sts-wind-view.mjs';
-let terminalLayout=null,layoutFetched=0,mapMode='all';
+let terminalLayout=null,layoutFetched=0,layoutContent='',mapMode='all';
 
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -161,9 +161,11 @@ function stowagePlans(){
 function equipmentTable(){
  const performanceColumns=view==='equipment';
  const all=actors().filter(a=>(filter==='all'||a.type===filter)&&`${a.name} ${a.id} ${a.class} ${labels[a.state]||a.state}`.toLowerCase().includes(query.toLowerCase()));
+ const {showCrane,showBerth}=performanceColumnsFor(all,{compact:!performanceColumns});
+ const columnCount=6+Number(showCrane)+Number(showBerth);
  const size=view==='equipment'?14:5;page=Math.min(page,Math.max(0,Math.ceil(all.length/size)-1));
  const rows=all.slice(page*size,(page+1)*size);
- return `<section class="panel equipment-panel"><div class="panel-head"><h2>장비 및 액터 <span class="number">${num(all.length,0)}</span></h2><span class="live-label">${live?'● LIVE':'○ SNAPSHOT'}</span></div><div class="filter-bar">${[['all','전체'],['sts','STS'],['agv','AGV'],['rmg','RMG'],['rs','R/S'],['container','화물'],['vessel','선박'],['yard','야드'],['other','기타']].map(([t,n])=>`<button class="chip ${filter===t?'selected':''}" data-filter="${t}">${n}</button>`).join('')}<label class="search">${icon('search')}<input id="actor-search" aria-label="액터 검색" placeholder="장비명, ID 검색" value="${esc(query)}"></label></div><div class="table-scroll"><table class="${performanceColumns?'performance-table':''}"><thead><tr><th>장비 / ACTOR</th><th>상태</th><th>하중</th><th>작업 / 위치</th>${performanceColumns?'<th class="performance-column" title="실제 작업 시간 ÷ 관측 운용 시간 × 100">가동률 (%)</th><th class="performance-column" title="크레인 처리 컨테이너 수 ÷ 관측 운용 시간">크레인 생산성<br>(개/h)</th><th class="performance-column" title="선석 처리 컨테이너 수 ÷ 해당 선석 작업 시간">선석 생산성<br>(개/선석·h)</th>':''}<th></th></tr></thead><tbody>${rows.map(a=>`<tr class="actor-row ${a.id===selected?'selected':''}" data-actor="${esc(a.id)}" tabindex="0" role="button" aria-label="${esc(a.name)} 상세"><td><span class="actor-name"><span class="actor-thumb">${icon(types[a.type]?.[1])}</span>${esc(a.name)}</span></td><td>${badge(a.state)}</td><td class="mono">${Number.isFinite(a.payload_kg??a.mass_kg)?`${num((a.payload_kg??a.mass_kg)/1000)} t`:'—'}</td><td class="muted">${a.type==='sts'||a.type==='rmg'?(a.busy?stages[a.stage]:'작업 대기'):a.type==='rs'?esc(a.loaded_recovery_status||'복구 배정 대기'):a.type==='agv'?esc(dispatchReasons[a.yard_admission_wait_reason]||`${num(a.speed_mps,2)} m/s`):a.type==='vessel'?`${a.unloaded} / ${a.initial_count}`:a.type==='yard'?`${a.occupied} / ${a.slots}`:`Z ${num(a.position_m?.[2])} m`}</td>${performanceColumns?renderEquipmentPerformance(a):''}<td class="muted">↗</td></tr>`).join('')||`<tr><td colspan="${performanceColumns?8:5}" class="table-empty muted">해당하는 액터가 없습니다.</td></tr>`}</tbody></table></div>${performanceColumns?'<p class="performance-note">운용시간은 시뮬레이션 기준이며 대기·고장·기상 정지를 포함하고 수동 일시정지는 제외합니다. 선석 생산성은 해당 선석의 하역 인계·선박 적재 완료 기준입니다. —는 미관측 또는 적용 대상이 아닌 값입니다.</p>':''}<div class="pagination"><span>${all.length?page*size+1:0}–${Math.min((page+1)*size,all.length)} / ${num(all.length,0)}<span class="muted"> · 실제 액터 + 선박·야드 논리 그룹</span></span><div><button data-page="-1" ${page===0?'disabled':''} aria-label="이전 페이지">←</button><button data-page="1" ${(page+1)*size>=all.length?'disabled':''} aria-label="다음 페이지">→</button></div></div></section>`;
+ return `<section class="panel equipment-panel"><div class="panel-head"><h2>장비 및 액터 <span class="number">${num(all.length,0)}</span></h2><span class="live-label">${live?'● LIVE':'○ SNAPSHOT'}</span></div><div class="filter-bar">${[['all','전체'],['sts','STS'],['agv','AGV'],['rmg','RMG'],['rs','R/S'],['container','화물'],['vessel','선박'],['yard','야드'],['other','기타']].map(([t,n])=>`<button class="chip ${filter===t?'selected':''}" data-filter="${t}">${n}</button>`).join('')}<label class="search">${icon('search')}<input id="actor-search" aria-label="장비 검색" placeholder="장비명, ID 검색" value="${esc(query)}"></label></div><div class="table-scroll"><table class="${performanceColumns?'performance-table':'utilization-table'}"><thead><tr><th>장비 / ACTOR</th><th>상태</th><th>하중</th><th>작업 / 위치</th><th class="performance-column" title="실제 작업 시간 ÷ 관측 운용 시간 × 100">가동률 (%)</th>${showCrane?'<th class="performance-column" title="STS: 선박 작업시간 기준 GMPH/NMPH · RMG: 실제 가동시간 기준 MPH">크레인 생산성<br>(개/h)</th>':''}${showBerth?'<th class="performance-column" title="선박별 선석 완료 컨테이너 수 ÷ 해당 선석 작업 시간">선석 생산성<br>(개/선석·h)</th>':''}<th></th></tr></thead><tbody>${rows.map(a=>`<tr class="actor-row ${a.id===selected?'selected':''}" data-actor="${esc(a.id)}" tabindex="0" role="button" aria-label="${esc(a.name)} 상세"><td><span class="actor-name"><span class="actor-thumb">${icon(types[a.type]?.[1])}</span>${esc(a.name)}</span></td><td>${badge(a.state)}</td><td class="mono">${Number.isFinite(a.payload_kg??a.mass_kg)?`${num((a.payload_kg??a.mass_kg)/1000)} t`:'—'}</td><td class="muted">${a.type==='sts'||a.type==='rmg'?(a.busy?stages[a.stage]:'작업 대기'):a.type==='rs'?esc(a.loaded_recovery_status||'복구 배정 대기'):a.type==='agv'?esc(dispatchReasons[a.yard_admission_wait_reason]||`${num(a.speed_mps,2)} m/s`):a.type==='vessel'?`${a.unloaded} / ${a.initial_count}`:a.type==='yard'?`${a.occupied} / ${a.slots}`:`Z ${num(a.position_m?.[2])} m`}</td>${renderEquipmentPerformance(a,{showCrane,showBerth})}<td class="muted">↗</td></tr>`).join('')||`<tr><td colspan="${columnCount}" class="table-empty muted">해당하는 액터가 없습니다.</td></tr>`}</tbody></table></div><p class="performance-note">가동률은 실제 작업시간 ÷ 관측 운용시간입니다. 엔진 연결 중에는 약 1초마다 갱신합니다. STS는 GMPH·NMPH, RMG는 실제 가동시간 기준 MPH입니다. 선석 생산성은 선박에만 표시합니다. —는 미관측 값입니다.</p><div class="pagination"><span>${all.length?page*size+1:0}–${Math.min((page+1)*size,all.length)} / ${num(all.length,0)}<span class="muted"> · 실제 액터 + 선박·야드 논리 그룹</span></span><div><button data-page="-1" ${page===0?'disabled':''} aria-label="이전 페이지">←</button><button data-page="1" ${(page+1)*size>=all.length?'disabled':''} aria-label="다음 페이지">→</button></div></div></section>`;
 }
 
 function craneDrawing({pins=false}={}){
@@ -362,16 +364,26 @@ async function poll(){
  try{
   const response=await fetch('/api/state');if(!response.ok)throw Error();const payload=await response.json();
   const liveChanged=live!==payload.live;state=payload.state;live=payload.live;age=payload.age_seconds;
-  if(state?.run_id&&terminalLayout?.run_id!==state.run_id&&Date.now()-layoutFetched>3000){
+  let layoutChanged=false;
+  if(state?.run_id&&Date.now()-layoutFetched>3000){
    layoutFetched=Date.now();
-   try{const r=await fetch('/api/terminal-layout');if(r.ok){const data=await r.json();if(data.layout?.run_id===state.run_id)terminalLayout=data.layout;}}catch{}
+   try{
+    const r=await fetch('/api/terminal-layout',{cache:'no-store'});
+    if(r.ok){
+     const data=await r.json();
+     if(data.layout?.run_id===state.run_id){
+      const content=JSON.stringify(data.layout);
+      if(content!==layoutContent){terminalLayout=data.layout;layoutContent=content;layoutChanged=true;lastRendered='';}
+     }
+    }
+   }catch{}
   }
   observeControls();
   updateFaultDialog();
   if(!current())selected=actors().find(a=>a.type==='sts')?.id||null;
   renderChrome();
   if(view==='incidents'){if(liveChanged)renderContent();updateScenario();lastRendered=`${state?.generated_at}|${live}`;return;}
-  if(lastRendered!==`${state?.generated_at}|${live}`&&!pointerHeld&&(!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName)||(view==='sensors'&&document.activeElement?.id==='sensor-actor'))&&!document.querySelector('details[open]')&&!window.getSelection()?.toString()){
+  if((layoutChanged||lastRendered!==`${state?.generated_at}|${live}`)&&!pointerHeld&&(!['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName)||(view==='sensors'&&document.activeElement?.id==='sensor-actor'))&&!document.querySelector('details[open]')&&!window.getSelection()?.toString()){
    if(view==='sensors' && $('#sensor-actor')?.options.length===actors().filter(a=>['sts','rmg'].includes(a.type)).length){
     const next=document.createElement('div');next.innerHTML=sensorsPage();
     for(const selector of ['.sensor-info','.sensor-diagram']){
@@ -388,7 +400,7 @@ async function poll(){
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button,[data-actor],[data-sensor]');if(!b)return;
- if(b.dataset.view){view=b.dataset.view;page=0;if(b.dataset.incidentTarget)incidentUI.draft.target=b.dataset.incidentTarget;renderContent();}
+ if(b.dataset.view){if(b.dataset.view==='equipment'&&view!=='equipment')filter='all';view=b.dataset.view;page=0;if(b.dataset.incidentTarget)incidentUI.draft.target=b.dataset.incidentTarget;renderContent();}
  if(b.dataset.type){filter=b.dataset.type;view='equipment';page=0;query='';selected=actors().find(a=>a.type===filter)?.id||selected;renderContent();}
  if(b.dataset.filter){filter=b.dataset.filter;page=0;renderContent();}
  if(b.dataset.actor)choose(b.dataset.actor);

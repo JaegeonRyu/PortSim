@@ -4,6 +4,7 @@
 #include "PortEquipmentActor.h"
 #include "STSOperatingProfile.h"
 #include "WeatherFriction.h"
+#include "EquipmentPerformance.h"
 #include "PortWorkingCrane.generated.h"
 
 class USpotLightComponent;
@@ -30,6 +31,7 @@ class PORTSIM_API APortWorkingCrane : public APortEquipmentActor
     friend class FTerminalReplayCheckpointTest;
     friend class FTerminalCheckpoint;
     friend class FTerminalReplay;
+    friend class FRMGApproachTest;
 public:
     APortWorkingCrane();
     void Configure(int32 Number, bool bQuayside, FVector Source, FVector Destination, bool bCreateCargo=true);
@@ -38,9 +40,12 @@ public:
     void SetCameraLightingEnvironment(UPortEnvironmentComponent* Environment, bool bEnableAssist);
     void UpdateCameraWorkLightsForDraw();
     void Advance(float Dt, bool bGlobalPaused);
+    bool PrepareRMGApproach(FVector WorldTarget);
+    void CancelRMGApproach() { bRMGApproach=false; }
     bool AssignCargo(APortContainerActor* Cargo, FVector Source, FVector Destination, bool SourceSupport, bool DestinationSupport, APortAGVActor* HandoverVehicle=nullptr,bool ReverseTransfer=false);
     void UpdateShipLandingTarget(FVector Target);
     void SetSTSProfile(const FSTSOperatingProfile& Profile) { STSProfile=Profile; }
+    bool EnsureTransferHeight(float WorldSpreaderZ);
     UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Operation") bool bCoordinatedSTSTravel=true;
     void SetWindVelocity(FVector WorldVelocityMetersPerSecond);
     void SetFogVisibilityMeters(float VisibilityMeters);
@@ -57,8 +62,13 @@ public:
     double LastJobSeconds=0, LastPausedSeconds=0;
     double JobStageSeconds[8]={}, LastJobStageSeconds[8]={}, CompletedStageSeconds[8]={};
     double JobAGVWaitSeconds=0, CompletedAGVWaitSeconds=0;
+    FPortCraneProduction Production;
+    void RecordProductionLock();
+    void RecordProductionRelease();
+    double EstimatedNextSTSHandoverSeconds() const;
     FSTSObservation Observation;
     void SetDestinationReady(bool Ready);
+    bool IsDestinationReady() const { return bDestinationReady; }
     void SetHandoverVehicle(APortAGVActor* Vehicle);
     bool SetAGVLandingTarget(FVector Target);
     bool IsWaitingForAGV() const;
@@ -66,6 +76,7 @@ public:
     APortAGVActor* GetHandoverVehicle() const;
     bool IsBusy() const { return bJobActive; }
     bool IsAGVHandoverComplete() const { return bAGVHandoverComplete; }
+    bool CanFinishSTSRetraction() const;
     UFUNCTION(BlueprintCallable,Category="Failures") void SetSensorFailure(bool Failed);
     UFUNCTION(BlueprintCallable,CallInEditor,Category="Failures") void RepairSensors() { SetSensorFailure(false); }
     UFUNCTION(BlueprintCallable,Category="Failures") void SetGantryFailure(bool Failed);
@@ -132,6 +143,7 @@ private:
     friend class FMovingPickupRecoveryTest;
     friend class FLoggedSeaPickupTest;
     friend class FRMGAGVHandoverTest;
+    friend class FSTSDepartureClearanceTest;
     friend class FSTSCoordinatedTravelTest;
     friend class FEquipmentPerformanceTest;
     friend class FCameraNightLightingTest;
@@ -241,6 +253,8 @@ private:
     bool bConfigured=false;
     bool bExternalJobs=false;
     bool bJobActive=false;
+    bool bRMGApproach=false, bRMGApproachRaised=false;
+    FVector RMGApproachTarget=FVector::ZeroVector;
     bool bDestinationReady=true;
     FVector JobStartHead=FVector::ZeroVector;
     FVector StageHoldTarget=FVector::ZeroVector;

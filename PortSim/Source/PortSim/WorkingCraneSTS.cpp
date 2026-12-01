@@ -33,6 +33,39 @@ void APortWorkingCrane::SetDestinationReady(bool Ready)
 
 APortAGVActor* APortWorkingCrane::GetHandoverVehicle() const { return HandoverAGV.Get(); }
 
+void APortWorkingCrane::RecordProductionLock()
+{
+    if(!IsBusy() || Stage!=2 || !IsValid(CargoActor)) return;
+    for(bool Locked:CornerLocked) if(!Locked) return;
+    if(Production.FirstLockAt<0.) Production.FirstLockAt=Production.Clock;
+}
+
+void APortWorkingCrane::RecordProductionRelease()
+{
+    if(Production.MoveCounted || !IsValid(CargoActor)) return;
+    Production.MoveCounted=true; ++Production.GrossMoves;
+    if(Production.Rehandle) ++Production.RehandleMoves;
+    Production.LastReleaseAt=Production.Clock;
+    Production.DelayAtLastRelease=Production.DelaySeconds;
+}
+
+double APortWorkingCrane::EstimatedNextSTSHandoverSeconds() const
+{
+    double Phase[8]={6.,40.,15.,5.,40.,35.,2.,2.};
+    if(CompletedJobs>0) for(int32 I=0;I<8;++I) Phase[I]=FMath::Max(0.,CompletedStageSeconds[I]/CompletedJobs);
+    const double Transfer=Phase[4]+Phase[5];
+    if(CompletedJobs>0 && Transfer>0.)
+    {
+        const double Scale=FMath::Max(0.,Transfer-CompletedAGVWaitSeconds/CompletedJobs)/Transfer;
+        Phase[4]*=Scale; Phase[5]*=Scale;
+    }
+    double Seconds=0.;
+    if(IsBusy()) for(int32 I=FMath::Clamp(Stage,0,7);I<8;++I)
+        Seconds+=I==Stage?FMath::Max(0.,Phase[I]-JobStageSeconds[I]):Phase[I];
+    for(int32 I=0;I<=4;++I) Seconds+=Phase[I];
+    return Seconds;
+}
+
 bool APortWorkingCrane::IsProductivelyWorking() const
 {
     if(!bConfigured||!bJobActive||bPaused||!bEnabled||!Fault.IsEmpty()||bRailSafetyHold||bFaultEvacuating||IsWaitingForAGV())return false;
@@ -81,6 +114,7 @@ void APortWorkingCrane::UpdateMovingShipSource(APortContainerActor* Cargo,FVecto
 
 void APortWorkingCrane::ClearSTSState()
 {
+    bRMGApproach=bRMGApproachRaised=false;
     bReverseTransfer=false;
     bAGVHandoverComplete=false;
     AxisVelocity=PlantAcceleration=FVector::ZeroVector;
@@ -221,7 +255,7 @@ void APortWorkingCrane::UpdateShipLandingTarget(FVector Target)
 
 void APortWorkingCrane::SampleSTS(bool Force)
 {
-    if(!STSProfile.bReady || !IsValid(CargoActor) || (!Force && SimulationTime<NextSample)) return;
+    if(!STSProfile.bReady || (!IsValid(CargoActor) && !bRMGApproach) || (!Force && SimulationTime<NextSample)) return;
     FlushParts();
     PortSimPerformance::FScope Timing(TEXT("crane_sensors"));
     NextSample=SimulationTime+STSProfile.SensorPeriod;
@@ -240,6 +274,17 @@ void APortWorkingCrane::SampleSTS(bool Force)
     S.WindVelocityMetersPerSecond=Orientation.UnrotateVector(WindVelocityMetersPerSecond);
     S.SpreaderPosition=HeadPosition()+Orientation.RotateVector(FVector(STSProfile.PositionBias));
     S.SpreaderVelocity=SpreaderVelocity();
+    if(bRMGApproach && !bJobActive)
+    {
+        S.SwayDegrees=SuspensionState.SwayDegrees();
+        S.SwayAngle=SuspensionState.Angle; S.SwayRate=SuspensionState.Rate;
+        S.SkewDegrees=FMath::RadiansToDegrees(SuspensionState.Yaw);
+        S.SpreaderPitchRoll=AttitudeState.Angle; S.SpreaderPitchRollRate=AttitudeState.Rate;
+        S.HoistAcceleration=PlantAcceleration.Z;
+        SampleRMGEnvironment();
+    }
+    else
+    {
     S.CargoPosition=CargoActor->GetActorLocation()+Orientation.RotateVector(STSProfile.Pickup.PoseBias);
     S.CargoVelocity=bCarrying?S.SpreaderVelocity:CargoActor->GetMotionVelocity();
     S.CargoAcceleration=bCarrying?PlantAcceleration:CargoActor->GetMotionAcceleration();
@@ -279,6 +324,7 @@ void APortWorkingCrane::SampleSTS(bool Force)
         const FVector Destination=Local(Slots[1-SourceSlot]);
         S.bCraneClear=!bCoordinatedSTSTravel || Stage!=4 || !bCarrying ||
             STSTransferClear(FVector(Destination.X,Destination.Y,Local(S.SpreaderPosition).Z));
+    }
     }
     for(const auto& Mount:STSProfile.Dynamics.Mounts)
     {
@@ -321,13 +367,14 @@ bool APortWorkingCrane::MoveSTS(FVector Target,float Dt)
     if(!STSProfile.ContainsTarget(Target)) { Stop(TEXT("Automatic target outside STS envelope")); return false; }
     const double ControlPayload=bCarrying?(Pickup.EstimateValid?Pickup.EstimatedMass:STSProfile.ContainerMassKg):0;
     float Hoist=STSProfile.HoistLimit(ControlPayload,bCarrying);
-    if(Stage==2 || Stage==5)
+    const bool Prelanding=Stage==4 && bCarrying && Target.Z<SafeZ-1.f;
+    if(Stage==2 || Stage==5 || Prelanding)
     {
         const float Distance=FMath::Abs(Target.Z-Observation.DrivePosition.Z);
         Hoist=FMath::Min(Hoist,FMath::Sqrt(FMath::Square(STSProfile.ApproachSpeed)+
             2.f*STSProfile.HoistAcceleration*FMath::Max(0.f,Distance-STSProfile.ApproachDistance)));
     }
-    if(Stage==2 && bCarrying) Hoist=FMath::Min(Hoist,STSProfile.ApproachSpeed);
+    if((Stage==2 && bCarrying) || Prelanding) Hoist=FMath::Min(Hoist,STSProfile.ApproachSpeed);
     FSTSDynamicsParameters C=STSProfile.Dynamics;
     // The plant receives the current environment. The controller receives the
     // latest 20 Hz wind-sensor observation below, just like the other feedback.
@@ -423,10 +470,10 @@ bool APortWorkingCrane::MoveSTS(FVector Target,float Dt)
                 if(BaseTorque>C.MotorMaxTorque) {Stop(TEXT("Hoist motor cannot hold suspended mass"));return false;}
                 const double AccelLimit=FMath::Max(0.,(TorqueLimit-BaseTorque)/(Mass/(ShaftFactor*C.Efficiency*C.MotorCount)+C.MotorInertia*ShaftFactor));
                 Acceleration=FMath::Min(Acceleration,AccelLimit*100.);
-                // Vessel velocity feed-forward must not raise a held spreader
-                // through the reserved travel ceiling. Brake within the
-                // remaining stroke using the actual motor acceleration limit.
-                const double UpwardStroke=FMath::Max(0.,double(SafeZ)-Head.Z);
+                // Brake within the mechanical lifting stroke. SafeZ is a
+                // transfer target, not a ceiling on high-tier acquisition or
+                // vessel-heave tracking above the configured transfer height.
+                const double UpwardStroke=FMath::Max(0.,double(STSProfile.LiftAboveRail)-Head.Z);
                 Desired=FMath::Min(Desired,FMath::Sqrt(2.*Acceleration*UpwardStroke));
             }
             if(I<2)
@@ -476,7 +523,7 @@ bool APortWorkingCrane::MoveSTS(FVector Target,float Dt)
                     const double NextStroke=FMath::Max(0.,double(AxisVelocity[I]))*Step+
                         .5*Acceleration*Step*Step;
                     const double UpwardLimit=FMath::Sqrt(2.*Acceleration*
-                        FMath::Max(0.,double(SafeZ)-Head.Z-NextStroke));
+                        FMath::Max(0.,double(STSProfile.LiftAboveRail)-Head.Z-NextStroke));
                     const double Command=FMath::Min(Requested,(UpwardLimit-AxisVelocity[I])/Step);
                     AxisVelocity[I]=FMath::Clamp(AxisVelocity[I]+FMath::Clamp(Command,-Acceleration,Acceleration)*Step,
                         -double(Limits[I]),double(Limits[I]));

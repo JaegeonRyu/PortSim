@@ -31,6 +31,7 @@ struct FSiteYardSlot
 struct FSiteShipCargo
 {
     bool bExplicitPlacement=false;
+    int32 GeneratedYardSlot=INDEX_NONE;
     FTransform Transform;
     FName ContainerName;
     FPortShipPlacement ShipSlot;
@@ -57,7 +58,10 @@ struct FSiteTransfer
     // Stage 10 is the second STS pickup of a paired 20 ft trip.
     static constexpr int32 ToCharge=11, ReturnToStandby=12, Charging=13, ToRecovery=14;
     int32 Cargo=INDEX_NONE, Slot=INDEX_NONE, RMG=INDEX_NONE, STS=INDEX_NONE, Stage=0, Waypoint=0;
-    int32 FixedPickupPadSTS=INDEX_NONE; // an STS reassignment keeps the original AGV docking point
+    int32 FixedPickupPadSTS=INDEX_NONE;
+    FString IncidentRoadCause;
+    int32 IncidentRerouteStage=INDEX_NONE;
+    bool bWaitForIncidentAtBay=false;
     int32 ExtraCargo=INDEX_NONE;
     bool bLoadingExtra=false;
     int32 TripID=0;
@@ -74,11 +78,9 @@ struct FSiteTransfer
     FVector RouteStart=FVector::ZeroVector;
     bool bRouteStartValid=false;
     bool bYardReleased=false, bRMGReserved=false, bParkingDeparture=false;
+    bool bDepotStandbyReservation=false, bEarlyRMGReturn=false;
     bool bYardAdvanceBooking=false; // next service only; cannot enter the road to the RMG
     double TrafficWaitSeconds=0, YardWaitSeconds=0, LastRerouteAt=-10;
-    FString IncidentRoadCause;
-    int32 IncidentRerouteStage=INDEX_NONE;
-    bool bWaitForIncidentAtBay=false;
     double DispatchRetryAfter=0;
     int32 Reroutes=0;
     int32 ReturnSTS=INDEX_NONE, ReturnCargo=INDEX_NONE;
@@ -156,6 +158,7 @@ public:
     void PublishCargoPresentation();
     void SynchronizeFreeCargoCollision(float Dt);
     TSet<TWeakObjectPtr<APortContainerActor>> FreeCargo, MovingCargo, FixedCargo;
+    TSet<TWeakObjectPtr<APortContainerActor>> DirtyKinematicCargo;
     struct FCargoBay
     {
         int32 Vessel=0;
@@ -168,6 +171,7 @@ public:
     TMap<TWeakObjectPtr<APortContainerActor>,uint64> CargoMotionVersions;
     TArray<FPortVesselMotion> PreviousCargoMotions, CurrentCargoMotions;
     uint64 CargoMotionVersion=0;
+    bool bStaticShipCollisionReady=false;
     float CargoMotionDuration=0;
     int32 IndexedCargoCount=-1;
     void UpdateCargoMotion(APortContainerActor* Cargo);
@@ -176,6 +180,7 @@ public:
     void ExportDashboard(bool Paused, bool Force=false);
     bool Validate(FString& Error) const;
     int32 ShipRemaining() const;
+    void InvalidateShipRemaining() const { bShipRemainingDirty=true; ++SourceAccessRevision; }
     int32 InTransit() const;
     bool IsIdle() const;
     APortAGVActor* LoadedVehicle(APortAGVActor* Preferred=nullptr) const;
@@ -207,11 +212,32 @@ public:
     UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TArray<TObjectPtr<APortContainerActor>> PlacedContainers;
     UPROPERTY() TArray<TObjectPtr<APortWorkingCrane>> Equipment;
 private:
+    friend class FEquipmentPerformanceTest;
+    TMap<FString,double> EquipmentWorkingSeconds;
+    FPortBerthPerformance BerthPerformance[3];
+    void ResetEquipmentPerformance();
+    void AdvanceEquipmentPerformance(float Dt,bool Paused);
+    TSharedPtr<FJsonObject> CaptureEquipmentPerformance(const AActor* Actor) const;
+    TSharedPtr<FJsonObject> CaptureBerthPerformance(int32 Berth) const;
+    double NextIncidentYardPlanAt=0.;
+    FPortIncidentRoadClosure* FindIncidentRoadClosure(FVector From,FVector To,bool Record=false);
+    void SetAGVIncidentDriveFailure(int32 Lane,bool Failed,double ClearanceM,double RepairDelay);
+    void RefreshAGVIncidentControl();
+    bool HoldForIncidentRoad(int32 Lane,FVector From,FVector Target,float Dt);
+    void RerouteAroundIncident(int32 Lane);
+    FPortIncidentRoadClosure* LoadedDepartureIncident(int32 Lane);
+    void RecordIncidentDetour(int32 Lane,const FPortIncidentRoadClosure& Zone);
+    void ReleaseFutureRoadClaims(int32 VehicleID);
+    void ReassignIncidentPickup(int32 Lane);
+    bool StartRoadRoute(int32 Lane);
+    bool ApplyDashboardAction(const FJsonObject& Command,FString& Error);
+    bool NeedsSTSPickupRebind(int32 Vehicle) const;
     friend class FLoadedTrafficRecoveryTest;
     friend class FApronIntersectionRecoveryTest;
     friend class FApronManifestRoutesTest;
     friend class FShipArrivalPlacementTest;
     friend class FNoEventCollisionTest;
+    friend class FActiveCargoPresentationTest;
     friend class FInlandRoadTrafficTest;
     friend class FTrafficJunctionTest;
     friend class FEquipmentRecoveryTest;
@@ -231,18 +257,12 @@ private:
     friend class FAdvanceYardBookingTest;
     friend class FDashboardEnvironmentTest;
     friend class FBlockedPickupDispatchTest;
+    friend class FReturningAGVDispatchTest;
     friend class FAGVLeasedEntryDockTest;
     friend class FMovingPickupRecoveryTest;
     friend class FIncidentScenarioTest;
     friend class FIncidentExtensionTest;
     friend class FIncidentTimingTest;
-    friend class FEquipmentPerformanceTest;
-    TMap<FString,double> EquipmentWorkingSeconds;
-    FPortBerthPerformance BerthPerformance[3];
-    void ResetEquipmentPerformance();
-    void AdvanceEquipmentPerformance(float Dt,bool Paused);
-    TSharedPtr<FJsonObject> CaptureEquipmentPerformance(const AActor* Actor) const;
-    TSharedPtr<FJsonObject> CaptureBerthPerformance(int32 Berth) const;
     TArray<FPortIncidentRun> IncidentRuns;
     double IncidentClock=0;
     double IncidentMeasureClock=0,IncidentHaltSeconds=0;
@@ -257,7 +277,6 @@ private:
     bool bIncidentInputUsed=false;
     bool ApplyIncidentCommand(const FJsonObject& Command,FString& Error);
     TMap<FString,FPortIncidentRoadClosure> IncidentRoadClosures;
-    double NextIncidentYardPlanAt=0.;
     TSet<int32> IncidentRouteWaiting;
     TMap<int32,double> IncidentNextRouteAttempt;
     TMap<FString,int32> IncidentBlockedYardSlots;
@@ -267,16 +286,6 @@ private:
     bool ExtendedIncidentObserved(const FString& Action,const APortAGVActor* V,const APortWorkingCrane* K) const;
     bool IncidentRoadBlocked(FVector A,FVector B,bool Record=false);
     bool HasIncidentRoadClosure() const;
-    FPortIncidentRoadClosure* FindIncidentRoadClosure(FVector From,FVector To,bool Record=false);
-    void SetAGVIncidentDriveFailure(int32 Lane,bool Failed,double ClearanceM,double RepairDelay);
-    void RefreshAGVIncidentControl();
-    bool HoldForIncidentRoad(int32 Lane,FVector From,FVector Target,float Dt);
-    void RerouteAroundIncident(int32 Lane);
-    FPortIncidentRoadClosure* LoadedDepartureIncident(int32 Lane);
-    void RecordIncidentDetour(int32 Lane,const FPortIncidentRoadClosure& Zone);
-    void ReleaseFutureRoadClaims(int32 VehicleID);
-    void ReassignIncidentPickup(int32 Lane);
-    bool StartRoadRoute(int32 Lane);
     bool ValidateIncidentStep(const FJsonObject& Command,FString& Error) const;
     void AdvanceIncidentScenarios(float Dt);
     TSharedPtr<FJsonObject> CaptureIncidentScenarios() const;
@@ -289,7 +298,6 @@ private:
     int32 RecoverySequence=0;
     void ProcessDashboardCommands();
     bool ApplyDashboardCommand(const FJsonObject& Command,FString& Error);
-    bool ApplyDashboardAction(const FJsonObject& Command,FString& Error);
     TSharedPtr<FJsonObject> CaptureEnvironment() const;
     void RecordRecoveryEvent(const FString& Kind,AActor* Cause,AActor* From,AActor* To,
         AActor* Cargo=nullptr,const FVector& OldPosition=FVector::ZeroVector,const FVector& NewPosition=FVector::ZeroVector);
@@ -311,6 +319,11 @@ private:
     bool SaveReports() const;
     void BeginReport();
     TArray<FSiteShipCargo> Manifest;
+    mutable bool bShipRemainingDirty=true;
+    mutable int32 CachedShipRemaining=0, CachedShipManifestCount=-1;
+    mutable uint64 SourceAccessRevision=1;
+    mutable TArray<uint64> SourceAccessVersions;
+    mutable TArray<bool> SourceAccessResults;
     TArray<FSiteShipCargo> InitialManifestPlan;
     struct FDeferredYardLease { int32 Vehicle,Slot; };
     TArray<FDeferredYardLease> DeferredYardLeases;
@@ -329,7 +342,6 @@ private:
     bool ReplanBlockedYards();
     bool ReplanYardGroup(const TSet<int32>& Affected,const TSet<int32>& UnavailableSupports,AActor* Cause=nullptr);
     void ReleaseDeferredYardLeases();
-    bool NeedsSTSPickupRebind(int32 Vehicle) const;
     bool JobHeldByFailure(int32 Vehicle) const;
     // Export bookings retain their destination vessel/position separately from discharge jobs.
     TArray<FSiteShipCargo> ExportCargo;
@@ -356,6 +368,7 @@ private:
     TArray<int32> STSOwners;
     TArray<int32> NextVehicles;
     TArray<bool> PreparedStarted;
+    TArray<double> NextPrestageEvaluationAt;
     TMap<int32,TArray<FBox>> RoadReservations;
     TMap<int32,int32> RoadReservationEndWaypoint;
     TMap<int32,FVector> TrafficRecoveryTargets;
@@ -395,20 +408,24 @@ private:
     void ApplyVesselMotions(float FrameDurationSeconds=0);
     void Dispatch(int32 Lane);
     void ScheduleFleet();
+    bool CanRedirectEmptyReturn(int32 Vehicle) const;
+    int32 NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds=nullptr);
     bool ParkingDepartureAvailable(int32 Vehicle) const;
     bool CanReleaseParkedStandby(int32 Vehicle) const;
     void ReleaseUnenteredParkingMission(int32 Vehicle);
     void ReassignBlockedParkingVehicles();
     void AdvanceFleetBatteries(float Dt);
+    bool HasBerthQueueTraffic(int32 STS,int32 IgnoreVehicle=INDEX_NONE) const;
     FVector ChargingBayPosition(int32 Bay) const;
     void ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue);
     void AssignReturnSTS(int32 Vehicle);
-    void PrepareNextCargo(int32 Lane);
+    void PrepareNextCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates=nullptr);
     bool SourceAccessible(int32 Cargo) const;
-    void PrepareExecutableCargo(int32 Lane);
+    void PrepareExecutableCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates=nullptr);
     FString YardAdmissionReason(int32 Cargo,int32 Vehicle=INDEX_NONE) const;
     bool ReserveYardApproach(int32 Lane,bool AllowAdvanceBooking=false);
     void ReleaseYardApproachIfClear(int32 Lane);
+    bool CanStartEmptyRMGReturn(int32 Lane) const;
     bool YardApproachAvailable(int32 Cargo) const;
     bool YardDispatchReady(int32 Cargo) const;
     bool CanBookNextYardService(int32 Cargo,int32 Vehicle=INDEX_NONE) const;
@@ -417,12 +434,13 @@ private:
     void RecoverTrafficCycle();
     double PendingSimulationSeconds=0;
     int32 YardApproachKey(const FSiteYardSlot& Slot) const { return LaneCount==9?Slot.Crane:Slot.Block; }
-    bool ReserveYard(int32 Lane);
+    bool ReserveYard(int32 Lane,bool bPreposition=false);
+    bool LimitGeneratedCargoToYardCapacity();
     bool PlanYardDestinations();
     bool PlanLegacyYardDestinations();
     void PrepareRoute(int32 Lane,bool Return);
-    bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture=false,double MaxTravelCost=MAX_dbl,
-        bool UseApronBypass=false);
+    bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture=false,double MaxTravelCost=MAX_dbl,double* PreviewDistanceCm=nullptr);
+    bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture,double* PreviewDistanceCm);
     TArray<FBox> BuildRoadCorridor(const APortAGVActor& Vehicle,FVector Target,
         const TArray<FVector>* Route,int32 Waypoint,int32 RouteEnd,bool LegacyYardEntry) const;
     int32 FindRoadCorridorBlocker(const APortAGVActor& Vehicle,FVector Target,
