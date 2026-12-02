@@ -5,6 +5,7 @@
 #include "AGVDispatchPolicy.h"
 #include "AGVApronRoads.h"
 #include "AGVReference.h"
+#include "TerminalReplay.h"
 
 namespace
 {
@@ -125,15 +126,13 @@ bool APortSiteLogistics::StartRoadRoute(int32 Lane)
         if(Zone) RecordIncidentDetour(Lane,*Zone);
         return true;
     }
-    if(!HasIncidentRoadClosure()) return false;
+    if(!HasIncidentRoadClosure())
+    {
+        HoldTransfer(Lane,TEXT("No feasible road route"),true);
+        return false;
+    }
     auto& Vehicle=*Vehicles[Lane];
-    Jobs[Lane].Route.Reset();
-    Jobs[Lane].Waypoint=0;
-    IncidentRouteWaiting.Add(Lane);
-    IncidentNextRouteAttempt.Add(Lane,IncidentClock+5.);
-    Vehicle.bIncidentRoadHold=true;
-    Vehicle.SetFMSHold(true);
-    ReleaseFutureRoadClaims(Vehicle.VehicleID);
+    QueueRoadRecovery(Lane);
     if(Zone)
     {
         Jobs[Lane].IncidentRoadCause=GetNameSafe(Zone->Cause.Get());
@@ -143,6 +142,36 @@ bool APortSiteLogistics::StartRoadRoute(int32 Lane)
             Jobs[Lane].Actor.Get(),Zone->Center,Vehicle.GetActorLocation());
     }
     return true;
+}
+
+void APortSiteLogistics::HoldTransfer(int32 Lane,const FString& Reason,bool Replan)
+{
+    auto& Job=Jobs[Lane];
+    auto* Vehicle=Vehicles[Lane].Get();
+    if(Job.LocalHold!=Reason)
+    {
+        PORTSIM_SIM_LOG(LogTemp,Warning,TEXT("TRANSFER_ISOLATED: V%d trip=%d stage=%d %s"),
+            Vehicle->VehicleID,Job.TripID,Job.Stage,*Reason);
+        RecordRecoveryEvent(TEXT("transfer_isolated"),Vehicle,Vehicle,Vehicle,Job.Actor.Get());
+    }
+    Job.LocalHold=Reason;
+    bIncidentReferenceClean=false;
+    Job.LocalRetryAt=TrafficClock+(Replan?5.:15.);
+    Vehicle->SetFMSHold(true);
+    if(Replan) QueueRoadRecovery(Lane);
+    else ReleaseFutureRoadClaims(Vehicle->VehicleID);
+}
+
+void APortSiteLogistics::QueueRoadRecovery(int32 Lane)
+{
+    auto& Job=Jobs[Lane];
+    auto* Vehicle=Vehicles[Lane].Get();
+    Job.Route.Reset(); Job.Waypoint=0; Job.RoadProgressWaypoint=INDEX_NONE;
+    IncidentRouteWaiting.Add(Lane);
+    IncidentNextRouteAttempt.Add(Lane,IncidentClock+5.);
+    Vehicle->bIncidentRoadHold=true;
+    Vehicle->SetFMSHold(true);
+    ReleaseFutureRoadClaims(Vehicle->VehicleID);
 }
 
 FPortIncidentRoadClosure* APortSiteLogistics::LoadedDepartureIncident(int32 Lane)
@@ -296,9 +325,16 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
     if(IncidentRoadBlocked(Goal,Goal+FVector(0,.1,0))) return;
     for(int32 I=0;I<Jobs.Num();++I)
     {
-        if(I==Lane||Jobs[I].Stage!=0||TrafficClock<Jobs[I].DispatchRetryAfter||
-            !Vehicles[I]->CanAcceptWork()||!ParkingDepartureAvailable(I)) continue;
-        Candidates.Emplace(AGVDispatchPolicy::Score(Vehicles[I]->GetActorLocation(),Goal,STS,Vehicles[I]->CompletedJobs,0,I),I);
+        const auto* Candidate=Vehicles[I].Get();
+        if(I==Lane||!Candidate->CanAcceptWork()) continue;
+        const bool AtQuayStandby=NextVehicles[STS]==I && Jobs[I].Stage==8 &&
+            !Jobs[I].bDepotStandbyReservation && Candidate->Speed<=.1f;
+        if(!AtQuayStandby && (Jobs[I].Stage!=0 || TrafficClock<Jobs[I].DispatchRetryAfter ||
+            !ParkingDepartureAvailable(I))) continue;
+        const FVector Position=Candidate->GetActorLocation();
+        const double Cost=AtQuayStandby?FVector::Dist2D(Position,Goal)/AGVDispatchPolicy::CruiseSpeedCmPerSecond:
+            AGVDispatchPolicy::Score(Position,Goal,STS,Candidate->CompletedJobs,0,bDepotParking?I:INDEX_NONE);
+        Candidates.Emplace(Cost,I);
     }
     Candidates.StableSort([](const auto& A,const auto& B){return A.Key<B.Key;});
     for(const auto& Candidate:Candidates)
@@ -309,6 +345,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         const auto PreviousJob=Jobs[Replacement];
         Jobs[Replacement]=Job;
         auto& NewJob=Jobs[Replacement];
+        NewJob.bParkingDeparture=PreviousJob.Stage==0;
         NewJob.bEquipmentWaiting=NewJob.bYardAdmissionSuspended;
         NewJob.IncidentRoadCause=Failed->GetName();
         NewJob.IncidentRerouteStage=NewJob.Stage;
@@ -321,6 +358,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         }
         // Commit only after the replacement has a feasible approach; the
         // cargo, physical pad and yard booking stay with the same transfer.
+        if(NextVehicles[STS]==Replacement) NextVehicles[STS]=INDEX_NONE;
         STSOwners[STS]=Replacement;
         if(Yard.IsValidIndex(Job.Slot))
         {

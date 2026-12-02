@@ -67,7 +67,7 @@ void APortSiteLogistics::ScheduleExport()
     Booking.State=1;
     STSOwners[Job.STS]=Lane; RMGBusy[Job.RMG]=true;
     YardApproachOwners[YardApproachKey(Yard[Job.Slot])]=Lane;
-    if(!StartRoadRoute(Lane)) Stop(TEXT("적하 AGV의 초기 안벽 접근 경로를 만들 수 없습니다."));
+    StartRoadRoute(Lane);
 }
 
 void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
@@ -78,7 +78,8 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
     auto* Vehicle=Vehicles[Lane].Get();
     auto* RMG=Equipment[Job.RMG].Get();
     auto* STS=Equipment[YardCraneCount+Job.STS].Get();
-    if(Job.Time-Job.EquipmentDowntimeSeconds>12000) { Stop(TEXT("적하 작업 제한 시간 초과")); return; }
+    if((Job.Stage==4 && RMG->IsLocallyUnavailable()) || (Job.Stage==1 && STS->IsLocallyUnavailable()))
+    { Job.EquipmentDowntimeSeconds+=Dt; Vehicle->SetFMSHold(true); return; }
     switch(Job.Stage)
     {
     case 6:
@@ -87,7 +88,7 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         if(Booking.HandoverMask==0)
         {
             Job.Stage=3;
-            if(!StartRoadRoute(Lane)) Stop(TEXT("적하 컨테이너 야드 접근 경로 오류"));
+            StartRoadRoute(Lane);
         }
         else
         {
@@ -95,7 +96,7 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
             FQuat Rotation;
             ResolveVesselTransform(Booking,Target,Rotation,Velocity,Acceleration,Jerk);
             if(!STS->AssignCargo(Cargo,Vehicle->CargoPosition(),Target,false,false,Vehicle,true))
-            { Stop(TEXT("적하 STS 인계 실패: ")+STS->Fault); return; }
+            { HoldTransfer(Lane,TEXT("적하 STS 인계 실패: ")+STS->Fault); return; }
             STSOwners[Job.STS]=Lane;
             Booking.HandoverMask|=2; Job.Stage=1;
         }
@@ -104,25 +105,25 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         if(!Drive(Lane,Dt)) return;
         if(Vehicle->bIncidentHandoverHold) {Job.EquipmentDowntimeSeconds+=Dt;return;}
         if(!RMG->AssignCargo(Cargo,Cargo->GetActorLocation(),Vehicle->CargoPosition(),false,false,Vehicle,true))
-        { Stop(TEXT("적하 RMG 인계 실패: ")+RMG->Fault); return; }
+        { HoldTransfer(Lane,TEXT("적하 RMG 인계 실패: ")+RMG->Fault); return; }
         Job.Stage=4;
         break;
     case 4:
         if(!RMG->IsAGVHandoverComplete()) return;
         if(Cargo->GetAttachParentActor()!=Vehicle || Cargo->GetBody()->IsSimulatingPhysics() ||
             Cargo->LocationOwner!=ECargoOwner::AGV || !Cargo->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>.1f)
-        { Stop(TEXT("적하 RMG/AGV 정렬 오류")); return; }
+        { HoldTransfer(Lane,TEXT("적하 RMG/AGV 정렬 오류")); return; }
         Yard[Job.Slot].Occupied=false;
         Booking.HandoverMask|=1;
         Job.Stage=5; Job.ReturnSTS=Job.STS;
-        if(!StartRoadRoute(Lane)) Stop(TEXT("적하 AGV 안벽 복귀 경로 오류"));
+        StartRoadRoute(Lane);
         break;
     case 5:
         if(!Drive(Lane,Dt)) return;
         RMGBusy[Job.RMG]=false;
         YardApproachOwners[YardApproachKey(Yard[Job.Slot])]=INDEX_NONE;
         Job.ReturnSTS=INDEX_NONE; Job.Stage=6;
-        if(!StartRoadRoute(Lane)) Stop(TEXT("적하 STS 최종 접근 경로 오류"));
+        StartRoadRoute(Lane);
         break;
     case 1:
     {
@@ -132,7 +133,7 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         STS->UpdateShipLandingTarget(Target);
         if(STS->IsBusy()) return;
         if(Cargo->LocationOwner!=ECargoOwner::Ship || !Cargo->GetActorLocation().Equals(Target,20.f))
-        { Stop(TEXT("적하 선박 배치 오류")); return; }
+        { HoldTransfer(Lane,TEXT("적하 선박 배치 오류")); return; }
         Cargo->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
         Cargo->GetBody()->SetSimulatePhysics(false);
         Cargo->SetSecuredVesselMotion(Target,Rotation,Velocity,Acceleration,Jerk);
@@ -141,7 +142,7 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         Job.Actor=nullptr; Job.Stage=FSiteTransfer::ReturnToStandby;
         PORTSIM_SIM_LOG(LogTemp,Display,TEXT("SITE_LOADED: %s vessel=%d bay=%d row=%d tier=%d"),
             *Booking.ContainerName.ToString(),Booking.STS/3+1,Booking.ShipSlot.Bay,Booking.ShipSlot.Row,Booking.ShipSlot.Tier);
-        if(!StartRoadRoute(Lane)) Stop(TEXT("적하 완료 AGV 대기소 복귀 경로 오류"));
+        StartRoadRoute(Lane);
         break;
     }
     case FSiteTransfer::ReturnToStandby:
@@ -150,6 +151,6 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         Job=FSiteTransfer();
         Vehicle->SetFMSHold(false);
         break;
-    default: Stop(TEXT("알 수 없는 적하 작업 단계")); break;
+    default: HoldTransfer(Lane,TEXT("알 수 없는 적하 작업 단계")); break;
     }
 }
