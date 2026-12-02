@@ -328,7 +328,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         const auto* Candidate=Vehicles[I].Get();
         if(I==Lane||!Candidate->CanAcceptWork()) continue;
         const bool AtQuayStandby=NextVehicles[STS]==I && Jobs[I].Stage==8 &&
-            !Jobs[I].bDepotStandbyReservation && Candidate->Speed<=.1f;
+            !Jobs[I].bSecondSTSStandby && Candidate->Speed<=.1f;
         if(!AtQuayStandby && (Jobs[I].Stage!=0 || TrafficClock<Jobs[I].DispatchRetryAfter ||
             !ParkingDepartureAvailable(I))) continue;
         const FVector Position=Candidate->GetActorLocation();
