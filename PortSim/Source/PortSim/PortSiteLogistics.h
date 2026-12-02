@@ -246,6 +246,7 @@ private:
     friend class FActiveCargoPresentationTest;
     friend class FInlandRoadTrafficTest;
     friend class FTrafficJunctionTest;
+    friend class FAGVLeaseBoundaryTest;
     friend class FEquipmentRecoveryTest;
     friend class FLoadedAGVRecoveryTest;
     // Locked pending recovery workflow redesign.
