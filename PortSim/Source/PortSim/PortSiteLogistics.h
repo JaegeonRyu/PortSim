@@ -425,7 +425,6 @@ private:
     bool HasBerthQueueTraffic(int32 STS,int32 IgnoreVehicle=INDEX_NONE) const;
     FVector ChargingBayPosition(int32 Bay) const;
     void ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue);
-    void AssignReturnSTS(int32 Vehicle);
     void PrepareNextCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates=nullptr);
     bool SourceAccessible(int32 Cargo) const;
     void PrepareExecutableCargo(int32 Lane,TOptional<TArray<int32>>* SourceCandidates=nullptr);

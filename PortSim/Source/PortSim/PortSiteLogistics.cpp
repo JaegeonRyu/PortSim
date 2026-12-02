@@ -700,15 +700,7 @@ void APortSiteLogistics::PrepareNextCargo(int32 Lane,TOptional<TArray<int32>>* S
     if(LaneCount==9)
     {
         PrepareExecutableCargo(Lane,SourceCandidates);
-        const int32 Next=PreparedCargo[Lane];
-        auto* Crane=Equipment[YardCraneCount+Lane].Get();
-        // Re-evaluate startup even when selection returned the same next box.
-        if(!Fault.IsEmpty() || Next==INDEX_NONE || PreparedStarted[Lane] ||
-            STSOwners[Lane]!=INDEX_NONE || Crane->IsBusy() || !YardDispatchReady(Next)) return;
-        auto& C=Manifest[Next];
-        if(!Crane->AssignCargo(C.Actor.Get(),C.Actor->GetActorLocation(),CargoQuay(Next)+FVector(0,0,349.5f),false,false))
-        { C.RecoveryHold=TEXT("sts_preparation_rejected"); return; }
-        Crane->SetDestinationReady(false); PreparedStarted[Lane]=true; ++PrefetchedJobs;
+        // ActivateVehicle reserves the AGV and yard before starting pickup.
         return;
     }
     if(STSOwners.IsValidIndex(Lane) && STSOwners[Lane]!=INDEX_NONE && Jobs[STSOwners[Lane]].Stage==10) return;
@@ -832,69 +824,6 @@ void APortSiteLogistics::ActivateVehicle(int32 Vehicle,int32 STS,bool FromQueue)
     PreparedCargo[STS]=INDEX_NONE; PreparedStarted[STS]=false; STSOwners[STS]=Vehicle;
     if (FromQueue) { NextVehicles[STS]=INDEX_NONE; ++QueuedHandoffs; }
     StartRoadRoute(Vehicle);
-}
-
-void APortSiteLogistics::AssignReturnSTS(int32 Vehicle)
-{
-    if(LaneCount!=9 || !Vehicles[Vehicle]->CanAcceptWork()) return;
-    auto& Job=Jobs[Vehicle];
-    int32 Best=INDEX_NONE;
-    double BestScore=TNumericLimits<double>::Max();
-    for(int32 S=0;S<LaneCount;++S)
-    {
-        PrepareNextCargo(S);
-        if(!Fault.IsEmpty()) return;
-        if(PreparedCargo[S]==INDEX_NONE) continue;
-        // Stage 5 already routes to the separate marked waiting bay. An STS
-        // finishing its current job can reserve the next EMPTY returning AGV
-        // there; it need not finish before that vehicle even starts travelling.
-        // Activation still requires an unowned, idle crane and fresh downstream
-        // admission. An unentered depot standby may yield to a faster return.
-        if(!CraneAvailable(YardCraneCount+S) || !YardDispatchReady(PreparedCargo[S])) continue;
-        const int32 Queued=NextVehicles[S];
-        if(Queued==INDEX_NONE && HasBerthQueueTraffic(S,Vehicle)) continue;
-        // A reserved standby remains physical traffic even after it reaches
-        // the STS bay. Never turn it into an idle vehicle on the road.
-        if(Queued!=INDEX_NONE && !CanReleaseParkedStandby(Queued)) continue;
-        const FVector Target=CargoQuay(PreparedCargo[S]);
-        const FVector From=Vehicles[Vehicle]->GetActorLocation();
-        const FVector Queue=QueueQuay(S);
-        const bool Far=Yard[Job.Slot].Half!=0;
-        const double ReturnX=TerminalLayout::SiteCmX(Far?TerminalLayout::AGVInlandReturnX:14000.f);
-        const double CrossY=Far?TerminalLayout::AGVReturnCrossY(TerminalLayout::AGVBerthGroup(S)):
-            (bReuseFreedApron?AGVApronRoads::QueueAccessY(Queue.Y,From.Y):
-                SiteLogistics::ReturnQueueAccessY(Queue.Y,From.Y));
-        const double Score=(FMath::Abs(From.X-ReturnX)+FMath::Abs(From.Y-CrossY)+
-            FMath::Abs(ReturnX-Queue.X)+FMath::Abs(Queue.Y-CrossY)+FVector::Dist2D(Queue,Target))/700.+30.;
-        if(Queued!=INDEX_NONE)
-        {
-            const double QueuedETA=AGVDispatchPolicy::EstimatedApproachDistanceCm(
-                Vehicles[Queued]->GetActorLocation(),Target,S,Queued)/AGVDispatchPolicy::CruiseSpeedCmPerSecond;
-            // Require a meaningful gain before cancelling a physically parked
-            // standby; no en-route AGV is interrupted by this comparison.
-            if(Score+15.>=QueuedETA)continue;
-            if(Score<BestScore){BestScore=Score;Best=S;}
-            continue;
-        }
-        double IdleETA=TNumericLimits<double>::Max();
-        for(int32 I=0;I<Vehicles.Num();++I) if(Jobs[I].Stage==0 && Vehicles[I]->CanAcceptWork() &&
-            TrafficClock>=Jobs[I].DispatchRetryAfter && ParkingDepartureAvailable(I))
-            IdleETA=FMath::Min(IdleETA,AGVDispatchPolicy::EstimatedApproachDistanceCm(
-                Vehicles[I]->GetActorLocation(),Target,S,bDepotParking?I:INDEX_NONE)/AGVDispatchPolicy::CruiseSpeedCmPerSecond);
-        if(!AGVDispatchPolicy::UseDirectReturn(Score,IdleETA)) continue;
-        if(Score<BestScore) { BestScore=Score; Best=S; }
-    }
-    if(Best==INDEX_NONE) return;
-    if(const int32 Queued=NextVehicles[Best];Queued!=INDEX_NONE)
-    {
-        NextVehicles[Best]=INDEX_NONE;ReleaseUnenteredParkingMission(Queued);
-        PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_STANDBY_RETURN_REPLACED: STS%d parked V%d -> returning V%d"),
-            Best+1,Vehicles[Queued]->VehicleID,Vehicles[Vehicle]->VehicleID);
-    }
-    Job.ReturnSTS=Best; Job.ReturnCargo=PreparedCargo[Best];
-    NextVehicles[Best]=Vehicle;
-    PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_DIRECT_RETURN: V%d -> STS%d C%d"),
-        Vehicles[Vehicle]->VehicleID,Best+1,Manifest[Job.ReturnCargo].ID);
 }
 
 FVector APortSiteLogistics::ChargingBayPosition(int32 Bay) const
@@ -1065,17 +994,6 @@ void APortSiteLogistics::ScheduleFleet()
         PrepareNextCargo(S,&SourceCandidates[S]);
         if(!Fault.IsEmpty()) return;
     }
-    // Promote the arrived second vehicle after the front waiting bay is free.
-    for(int32 S=0;S<LaneCount;++S)
-    {
-        const int32 V=Jobs.IndexOfByPredicate([S](const FSiteTransfer& J){return J.bSecondSTSStandby && J.STS==S;});
-        if(V==INDEX_NONE) continue;
-        if(!CraneAvailable(YardCraneCount+S) || !Vehicles[V]->CanAcceptWork() ||
-            (STSOwners[S]==INDEX_NONE && PreparedCargo[S]==INDEX_NONE)) { ReleaseSecondSTSStandby(V); continue; }
-        if(Jobs[V].Stage!=8 || NextVehicles[S]!=INDEX_NONE || PreparedCargo[S]==INDEX_NONE || !YardDispatchReady(PreparedCargo[S])) continue;
-        const auto Saved=Jobs[V]; Jobs[V].Stage=7; Jobs[V].bSecondSTSStandby=false; Jobs[V].bParkingDeparture=false;
-        if(PlanRoadRoute(V,false)) NextVehicles[S]=V; else Jobs[V]=Saved;
-    }
     TArray<int32> ReadySTS;
     for(int32 S=0;S<LaneCount;++S) ReadySTS.Add(S);
     ReadySTS.StableSort([&](int32 A,int32 B)
@@ -1123,59 +1041,6 @@ void APortSiteLogistics::ScheduleFleet()
             if (Jobs[NextVehicles[S]].Stage==8 && Vehicles[NextVehicles[S]]->CanAcceptWork()) ActivateVehicle(NextVehicles[S],S,true);
         }
         else if (const int32 V=NearestDispatchVehicle(S,false); V!=INDEX_NONE) ActivateVehicle(V,S,false);
-    }
-    // Feed two separate waiting bays per STS without holding the loaded departure lane.
-    // Legacy occupied parking rows and cargo-aligned moving docks stay excluded.
-    if(bReuseFreedApron && bDepotParking && !bCargoAlignedHandover)
-    {
-        if(NextPrestageEvaluationAt.Num()!=LaneCount) NextPrestageEvaluationAt.Init(0.,LaneCount);
-        for(int32 S:ReadySTS)
-        {
-            if(STSOwners[S]==INDEX_NONE || NextVehicles[S]!=INDEX_NONE ||
-                !CraneAvailable(YardCraneCount+S)) continue;
-            if(HasBerthQueueTraffic(S)) continue;
-            if(SimulationTime<NextPrestageEvaluationAt[S]) continue;
-            NextPrestageEvaluationAt[S]=SimulationTime+2.;
-            PrepareNextCargo(S,&SourceCandidates[S]);
-            if(PreparedCargo[S]==INDEX_NONE || !YardDispatchReady(PreparedCargo[S])) continue;
-            double Arrival=0.; const int32 V=NearestDispatchVehicle(S,true,&Arrival); if(V==INDEX_NONE)continue;
-            Arrival+=FVector::Dist2D(QueueQuay(S),CargoQuay(PreparedCargo[S]))/AGVDispatchPolicy::DispatchSpeedCmPerSecond+10.;
-            const double Handover=Equipment[YardCraneCount+S]->EstimatedNextSTSHandoverSeconds();
-            if(!AGVDispatchPolicy::ShouldPrestage(Handover,Arrival)) continue;
-            auto& Waiting=Jobs[V];
-            const FSiteTransfer Saved=Waiting;
-            const bool Parked=Waiting.Stage==0;
-            Waiting=FSiteTransfer();
-            Waiting.STS=S;
-            Waiting.Stage=7;
-            Waiting.StartedAt=SimulationTime;
-            Waiting.bParkingDeparture=Parked;
-            NextVehicles[S]=V;
-            if(!PlanRoadRoute(V,false))
-            { NextVehicles[S]=INDEX_NONE;Waiting=Saved;continue; }
-            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_PRESTAGE: V%d STS%d current=V%d next_cargo=C%d arrival_in=%.1f handover_in=%.1f"),
-                Vehicles[V]->VehicleID,S+1,Vehicles[STSOwners[S]]->VehicleID,Manifest[PreparedCargo[S]].ID,Arrival,Handover);
-        }
-        for(int32 S:ReadySTS)
-        {
-            if(NextVehicles[S]==INDEX_NONE || PreparedCargo[S]==INDEX_NONE || !CraneAvailable(YardCraneCount+S) ||
-                Jobs.ContainsByPredicate([S](const FSiteTransfer& J){return J.bSecondSTSStandby && J.STS==S;})) continue;
-            bool Future=false;
-            for(int32 I:ManifestBySTS[S]) if(Manifest[I].State==0 && Manifest[I].PlanningOrder<DispatchLimit) { Future=true; break; }
-            if(!Future) continue;
-            // Throttle future dispatch only; do not preview sixty routes every physics tick.
-            if(SimulationTime<NextPrestageEvaluationAt[S]) continue;
-            NextPrestageEvaluationAt[S]=SimulationTime+2.;
-            double Arrival=0.;
-            const int32 Best=NearestDispatchVehicle(S,true,&Arrival,1);
-            if(Best==INDEX_NONE) continue;
-            const auto Saved=Jobs[Best];
-            auto& R=Jobs[Best]; R=FSiteTransfer(); R.Stage=7; R.STS=S; R.bSecondSTSStandby=true;
-            R.bParkingDeparture=Saved.Stage==0; R.StartedAt=SimulationTime;
-            if(!PlanRoadRoute(Best,false)) { R=Saved; continue; }
-            PORTSIM_SIM_LOG(LogTemp,Display,TEXT("AGV_SECOND_DISPATCHED: V%d STS%d first=V%d arrival_in=%.1f"),
-                Vehicles[Best]->VehicleID,S+1,Vehicles[NextVehicles[S]]->VehicleID,Arrival);
-        }
     }
 }
 
@@ -3955,8 +3820,6 @@ void APortSiteLogistics::AdvanceStep(float Dt,bool Paused)
             Vehicle->ActiveDeckOffsetCm=0;
             Job.Actor=nullptr;
             if(Job.bEarlyRMGReturn) { Job.Stage=5; break; }
-            AssignReturnSTS(Lane);
-            if(!Fault.IsEmpty()) return;
             PrepareRoute(Lane,true); Job.Stage=5; break;
         }
         case 5:
