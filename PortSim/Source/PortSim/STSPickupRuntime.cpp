@@ -115,7 +115,7 @@ void APortWorkingCrane::AdvancePickup(float Dt)
         if(!BeforeAttachment.Equals(CargoActor->GetActorLocation(),.01))
         {Stop(TEXT("Pickup attachment changed the achieved cargo position"));return;}
         LockedCargoTransform=CargoActor->GetActorTransform().GetRelativeTransform(Spreader->GetComponentTransform());
-        CargoActor->LocationOwner=bSTS?ECargoOwner::STS:ECargoOwner::RMG;bCarrying=true;
+        CargoActor->SetLocationOwner(bSTS?ECargoOwner::STS:ECargoOwner::RMG);bCarrying=true;
         Pickup.Attached(Observation.SpreaderPosition);SampleSTS(true);return;
     }
     MoveSTS(Local(Pickup.Target),Dt);
@@ -127,4 +127,5 @@ void APortWorkingCrane::AdvancePickup(float Dt)
         else LockProgress[I]=0;
         CornerLocked[I]=LockProgress[I]>=STSProfile.Pickup.LockTime&&I!=LockFault;
     }
+    RecordProductionLock();
 }

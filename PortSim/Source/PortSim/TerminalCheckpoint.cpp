@@ -45,11 +45,11 @@ void FTerminalCheckpoint::CaptureActor(AActor& Actor)
     TInlineComponentArray<USceneComponent*> Components(&Actor);
     for(auto* Part:Components)
     {
-        if(Part->Mobility==EComponentMobility::Static) continue;
+        if(Part->Mobility==EComponentMobility::Static && !Actor.IsA<APortContainerActor>()) continue;
         Objects.Add(Part);
         auto* Primitive=Cast<UPrimitiveComponent>(Part);
         Parts.Add({Part,Part->GetAttachParent(),Primitive,Part->GetRelativeTransform(),Part->GetAttachSocketName(),
-            uint8(Primitive?Primitive->GetCollisionEnabled():ECollisionEnabled::NoCollision),Part->IsVisible(),Part->bHiddenInGame!=0});
+            uint8(Primitive?Primitive->GetCollisionEnabled():ECollisionEnabled::NoCollision),uint8(Part->Mobility),Part->IsVisible(),Part->bHiddenInGame!=0});
         if(auto* Label=Cast<UTextRenderComponent>(Part)) Labels.Add({Label,Label->Text});
     }
 }
@@ -90,6 +90,7 @@ bool FTerminalCheckpoint::Restore() const
     }
     for(const auto& P:Parts)
     {
+        if(P.Part->Mobility==EComponentMobility::Static) P.Part->SetMobility(EComponentMobility::Movable);
         if(P.Primitive && P.Primitive->IsSimulatingPhysics()) P.Primitive->SetSimulatePhysics(false);
         if(P.Part->GetAttachParent()!=P.Parent || P.Part->GetAttachSocketName()!=P.Socket)
         {
@@ -100,6 +101,7 @@ bool FTerminalCheckpoint::Restore() const
             P.Part->SetRelativeTransform(P.Relative,false,nullptr,ETeleportType::TeleportPhysics);
         if(P.Part->IsVisible()!=P.Visible) P.Part->SetVisibility(P.Visible);
         if(P.Part->bHiddenInGame!=P.Hidden) P.Part->SetHiddenInGame(P.Hidden);
+        if(uint8(P.Part->Mobility)!=P.Mobility) P.Part->SetMobility(EComponentMobility::Type(P.Mobility));
         if(P.Primitive && P.Primitive->GetCollisionEnabled()!=P.Collision)
             P.Primitive->SetCollisionEnabled(ECollisionEnabled::Type(P.Collision));
     }
@@ -139,7 +141,6 @@ void FTerminalCheckpoint::Capture(APortAGVActor& O)
 {
     Values(O.bDriveFault,O.EmergencySettings,O.ActiveEmergencySettings,O.bEmergencyTestOverrides,O.Emergency,
         O.EmergencyWorkerPosition,O.EmergencyDirection,O.DynamicsSettings,O.Dynamics,O.Surface,O.Friction,O.WindVelocity);
-    Values(O.bIncidentRoadHold,O.bIncidentHandoverHold);
     Values(O.LastCurvaturePerCm,O.BatteryPercent,O.bNeedsCharge,O.bCharging,O.VehicleID,O.Speed,O.CompletedJobs,
         O.PayloadKg,O.ActiveDeckOffsetCm,O.DeckCoGOffsetCm,O.Sensors);
     Values(O.EmergencyCargo,O.OriginalEmergencyCoG,O.AppliedEmergencyCoG,O.DisplayedBattery,O.bDisplayedCharging,
@@ -150,7 +151,7 @@ void FTerminalCheckpoint::Capture(APortWorkingCrane& O)
 {
     Values(O.Surface,O.Friction,O.SeatingFrictionDemandN,O.SeatingFrictionCapacityN,O.bSeatingFrictionOK,
         O.LastJobSeconds,O.LastPausedSeconds,O.JobStageSeconds,O.LastJobStageSeconds,O.CompletedStageSeconds,
-        O.JobAGVWaitSeconds,O.CompletedAGVWaitSeconds,O.Observation);
+        O.JobAGVWaitSeconds,O.CompletedAGVWaitSeconds,O.Production,O.Observation);
     Values(O.bEnabled,O.bSTS,O.bCarrying,O.CraneID,O.CompletedJobs,O.Stage,O.Fault,O.FaultType,O.bSensorFault,O.bGantryFault,O.bCoordinatedSTSTravel,O.SafetyRetryAt);
     Values(O.bAutoSensorRecovery,O.SensorRepairMethod,O.SensorRebootSeconds,O.SensorTechnicianRepairSeconds,
         O.SensorSelfCheckSeconds,O.bAllowSensorFaultEvacuation,O.bIndependentTravelSafetyHealthy,O.bFaultEvacuating,
@@ -163,16 +164,20 @@ void FTerminalCheckpoint::Capture(APortWorkingCrane& O)
     Values(O.bAppliedSensorFault,O.bFatalSensorTest,O.bAppliedGantryFault,O.RecoveryCoordinator,O.SensorInvalidReason,
         O.LockFault,O.Home,O.Orientation,O.Slots,O.Head,O.PausedVelocity,O.PausedAngularVelocity);
     Values(O.BeamZ,O.SafeZ,O.Speed,O.TelescopeLengthCm,O.TelescopeTargetLengthCm,O.SettleTime,O.StageTime,O.SourceSlot,
-        O.bPaused,O.bResumePhysics,O.bConfigured,O.bExternalJobs,O.bJobActive,O.bDestinationReady,O.JobStartHead,O.StageHoldTarget);
+        O.bPaused,O.bResumePhysics,O.bConfigured,O.bExternalJobs,O.bJobActive,O.bDestinationReady,O.JobStartHead,O.StageHoldTarget,
+        O.bRMGApproach,O.bRMGApproachRaised,O.RMGApproachTarget);
 }
 
 void FTerminalCheckpoint::Capture(APortSiteLogistics& O)
 {
-    Values(O.EquipmentWorkingSeconds,O.BerthPerformance);
-    Values(O.IncidentRoadClosures,O.IncidentRouteWaiting,O.IncidentNextRouteAttempt,O.NextIncidentYardPlanAt);
+    Values(O.EquipmentWorkingSeconds,O.BerthPerformance,O.NextPrestageEvaluationAt);
+    Values(O.bShipRemainingDirty,O.CachedShipRemaining,O.CachedShipManifestCount);
+    Values(O.SourceAccessRevision,O.SourceAccessVersions,O.SourceAccessResults);
+    Values(O.DirtyKinematicCargo);
+    Values(O.bStaticShipCollisionReady);
     Values(O.IncidentMeasureClock,O.IncidentHaltSeconds,O.IncidentCompletionTimes,O.bIncidentReferenceClean,
         O.IncidentEnvironmentRevision,O.IncidentComparisonKey,O.IncidentRuns,O.IncidentClock,O.bIncidentInputUsed);
-    Values(O.IncidentRouteWaiting,O.IncidentNextRouteAttempt);
+    Values(O.IncidentRouteWaiting,O.IncidentNextRouteAttempt,O.NextIncidentYardPlanAt);
     Values(O.FreeCargo,O.MovingCargo,O.FixedCargo,O.CargoBays,O.CargoBayIndex,O.CargoSources,
         O.CargoMotionVersions,O.PreviousCargoMotions,O.CurrentCargoMotions,O.CargoMotionVersion,
         O.CargoMotionDuration,O.IndexedCargoCount);

@@ -4,10 +4,21 @@
 
 void APortSiteLogistics::BuildSourceAccess()
 {
+    ++SourceAccessRevision;
     SourceAbove.Reset(); SourceAbove.SetNum(Manifest.Num());
     ManifestBySTS.Reset(); ManifestBySTS.SetNum(FMath::Max(9,LaneCount));
     for(int32 I=0;I<Manifest.Num();++I) ManifestBySTS[Manifest[I].STS].Add(I);
-    for(int32 I=0;I<Manifest.Num();++I) for(int32 J=0;J<Manifest.Num();++J)
+    FTrafficSpatialIndex StackIndex;
+    for(int32 I=0;I<Manifest.Num();++I)
+    {
+        const auto& C=Manifest[I]; const FVector P=C.Transform.GetLocation(), Half=C.Actor->ExternalDimensionsCm*.5;
+        StackIndex.Set(I,{FBox(P-Half,P+Half)});
+    }
+    for(int32 I=0;I<Manifest.Num();++I)
+    {
+    const auto& C=Manifest[I]; const FVector P=C.Transform.GetLocation(), Half=C.Actor->ExternalDimensionsCm*.5;
+    TArray<int32> Candidates=StackIndex.Query({FBox(P-Half,P+Half)}).Array(); Candidates.Sort();
+    for(int32 J:Candidates)
     {
         const auto& Lower=Manifest[I]; const auto& Upper=Manifest[J];
         const FVector Delta=Upper.Transform.GetLocation()-Lower.Transform.GetLocation();
@@ -15,6 +26,7 @@ void APortSiteLogistics::BuildSourceAccess()
             FMath::Abs(Delta.X)<(Upper.Actor->ExternalDimensionsCm.X+Lower.Actor->ExternalDimensionsCm.X)*.5-.1 &&
             FMath::Abs(Delta.Y)<(Upper.Actor->ExternalDimensionsCm.Y+Lower.Actor->ExternalDimensionsCm.Y)*.5-.1)
             SourceAbove[I].Add(J);
+    }
     }
 }
 
@@ -25,9 +37,11 @@ bool APortSiteLogistics::PlanArrivalStowage()
     ShipStowagePlans.Reset();
     ShipStowageAssumptions.Bays=TerminalLayout::VesselBays;
     ShipStowageAssumptions.Rows=TerminalLayout::VesselRows;
+    ShipStowageAssumptions.BayPitchM=TerminalLayout::VesselBayPitchM;
+    ShipStowageAssumptions.RowPitchM=TerminalLayout::VesselRowPitchM;
     // Authored hull/deck clearances. Grow the real visible stack, never hide
     // another booking batch at the same occupied coordinates as the old waves.
-    constexpr int32 MaximumArrivalTiers=8;
+    constexpr int32 MaximumArrivalTiers=TerminalLayout::VesselTiers;
     TMap<int32,int32> ByID;
     for(int32 I=0;I<Manifest.Num();++I) ByID.Add(Manifest[I].ID,I);
     for(int32 Vessel=0;Vessel<ConfiguredShips;++Vessel)
@@ -48,7 +62,7 @@ bool APortSiteLogistics::PlanArrivalStowage()
                 FVector(C.Actor->CoGOffsetCm.Y,C.Actor->CoGOffsetCm.X,C.Actor->CoGOffsetCm.Z)*.01});
         FPortShipStowageResult Plan;
         auto Layout=ShipStowageAssumptions;
-        for(Layout.Tiers=TerminalLayout::VesselTiers;Layout.Tiers<=MaximumArrivalTiers;++Layout.Tiers)
+        for(Layout.Tiers=3;Layout.Tiers<=MaximumArrivalTiers;++Layout.Tiers)
         {
             Plan=PlanShipStowage(Bookings,Layout,true);
             if(!Plan.Feasible) Plan=PlanShipStowage(Bookings,Layout);
@@ -66,7 +80,7 @@ bool APortSiteLogistics::PlanArrivalStowage()
             const auto* C=I?Manifest[*I].Actor.Get():nullptr;
             if(!C || FMath::Abs(P.PositionM.X)+C->ExternalDimensionsCm.Y*.005>
                     TerminalLayout::VesselLengthM*.5-12. ||
-                P.PositionM.Y<-15.5 || P.PositionM.Y>15.5 ||
+                FMath::Abs(P.PositionM.Y)+C->ExternalDimensionsCm.X*.005>22. ||
                 P.PositionM.Z+C->ExternalDimensionsCm.Z*.005>40.)
             { Stop(TEXT("Arrival plan exceeds authored hull/deck/hoist envelope")); return false; }
         }

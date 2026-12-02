@@ -42,6 +42,10 @@ camera.set_actor_rotation(unreal.MathLibrary.find_look_at_rotation(camera.get_ac
 camera.camera_component.set_field_of_view(47)
 unreal.EditorLevelLibrary.set_level_viewport_camera_info(camera.get_actor_location(),camera.get_actor_rotation())
 out = Path(unreal.Paths.project_saved_dir())/'Screenshots/RotemAGV_Studio.png'
+if '-EquipmentFarLOD' in unreal.SystemLibrary.get_command_line():
+    for mesh in meshes:
+        if mesh.component_has_tag('PortSim.AuthoredExterior'):mesh.set_forced_lod_model(4)
+    out=out.with_name('RotemAGV_LOD3.png')
 out.parent.mkdir(parents=True,exist_ok=True)
 elapsed = 0
 shot = False

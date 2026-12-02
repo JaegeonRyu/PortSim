@@ -307,6 +307,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         Job.Stage=FSiteTransfer::ReturnToStandby;
         IncidentRouteWaiting.Add(Lane);
     };
+    if(Job.bDepotStandbyReservation) { MoveFailedToReturnJob(); return; }
     if((Job.Stage==7||Job.Stage==8)&&NextVehicles[STS]==Lane)
     {
         const int32 Cargo=PreparedCargo[STS];
@@ -326,7 +327,8 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
     {
         const auto* Candidate=Vehicles[I].Get();
         if(I==Lane||!Candidate->CanAcceptWork()) continue;
-        const bool AtQuayStandby=NextVehicles[STS]==I && Jobs[I].Stage==8 && Candidate->Speed<=.1f;
+        const bool AtQuayStandby=NextVehicles[STS]==I && Jobs[I].Stage==8 &&
+            !Jobs[I].bDepotStandbyReservation && Candidate->Speed<=.1f;
         if(!AtQuayStandby && (Jobs[I].Stage!=0 || TrafficClock<Jobs[I].DispatchRetryAfter ||
             !ParkingDepartureAvailable(I))) continue;
         const FVector Position=Candidate->GetActorLocation();

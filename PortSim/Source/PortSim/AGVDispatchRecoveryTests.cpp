@@ -119,7 +119,7 @@ bool FBlockedPickupDispatchTest::RunTest(const FString& Parameters)
     auto& Departure=Site->Jobs.AddDefaulted_GetRef();
     Departure.Stage=7;
     Departure.STS=0;
-    const FVector SecondTurn(TerminalLayout::SiteCmX(14000),TerminalLayout::AGVStandbyExitY(2),0);
+    const FVector SecondTurn(TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX),TerminalLayout::AGVStandbyExitY(2),0);
     const FBox BusySpine(SecondTurn-FVector(300,300,250),SecondTurn+FVector(300,300,250));
     Site->RoadReservations.Add(997,{BusySpine});
     Site->ReservationIndex.Set(997,{BusySpine});
@@ -160,7 +160,8 @@ bool FBlockedPickupDispatchTest::RunTest(const FString& Parameters)
 
     Site->SetAGVIncidentDriveFailure(0,false,0.,0.);
     Site->RefreshAGVIncidentControl();
-    Replacement->ResetVehicle(FVector(TerminalLayout::SiteCmX(14000.f),37500,0));
+    Replacement->ResetVehicle(FVector(TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX),
+        (TerminalLayout::AGVDepotAccessY+TerminalLayout::AGVStandbyExitY(0))*.5,0));
     Site->SetAGVIncidentDriveFailure(1,true,1.5,1800.);
     TestFalse(TEXT("A clear bay cannot dispatch through a blocked outbound spine"),Site->ParkingDepartureAvailable(0));
     Site->RefreshAGVIncidentControl();
