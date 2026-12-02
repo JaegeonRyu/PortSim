@@ -2158,6 +2158,8 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         const FVector Via=P(ApronSpine,ApronDestinationY);
         RouteFound=Network.Find(Start,Via,Candidate,Cost);
         if(RouteFound) SiteLogistics::AddUniqueRoutePoint(Candidate,Goal);
+        else if(HasIncidentRoadClosure())
+            RouteFound=Network.Find(Start,Goal,Candidate,Cost);
     }
     else if(Job.Stage==3)
     {
