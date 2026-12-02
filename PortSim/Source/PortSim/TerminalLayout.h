@@ -203,6 +203,7 @@ namespace TerminalLayout
     constexpr float AGVQuayOutboundLaneX=AGVQuayHandoverX;
     constexpr float AGVQuayInboundLaneX=5000.f;
     constexpr float AGVQuayWaitingBayX=7000.f;
+    constexpr float AGVQuaySecondWaitingBayX=9000.f;
     constexpr float STSLandsideSupportWorldX=3398.f;
     constexpr float STSSupportHalfWidthCm=50.f;
     constexpr float AGVBerthApproachX=7200.f;

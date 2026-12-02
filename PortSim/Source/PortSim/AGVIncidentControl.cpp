@@ -278,7 +278,7 @@ void APortSiteLogistics::ReassignIncidentPickup(int32 Lane)
         Job.Stage=FSiteTransfer::ReturnToStandby;
         IncidentRouteWaiting.Add(Lane);
     };
-    if(Job.bDepotStandbyReservation) { MoveFailedToReturnJob(); return; }
+    if(Job.bSecondSTSStandby) { MoveFailedToReturnJob(); return; }
     if((Job.Stage==7||Job.Stage==8)&&NextVehicles[STS]==Lane)
     {
         const int32 Cargo=PreparedCargo[STS];

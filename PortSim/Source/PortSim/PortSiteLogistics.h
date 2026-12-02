@@ -78,7 +78,7 @@ struct FSiteTransfer
     FVector RouteStart=FVector::ZeroVector;
     bool bRouteStartValid=false;
     bool bYardReleased=false, bRMGReserved=false, bParkingDeparture=false;
-    bool bDepotStandbyReservation=false, bEarlyRMGReturn=false;
+    bool bSecondSTSStandby=false, bEarlyRMGReturn=false;
     bool bYardAdvanceBooking=false; // next service only; cannot enter the road to the RMG
     double TrafficWaitSeconds=0, YardWaitSeconds=0, LastRerouteAt=-10;
     double DispatchRetryAfter=0;
@@ -409,7 +409,7 @@ private:
     void Dispatch(int32 Lane);
     void ScheduleFleet();
     bool CanRedirectEmptyReturn(int32 Vehicle) const;
-    int32 NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds=nullptr);
+    int32 NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds=nullptr,int32 QueuePosition=0);
     bool ParkingDepartureAvailable(int32 Vehicle) const;
     bool CanReleaseParkedStandby(int32 Vehicle) const;
     void ReleaseUnenteredParkingMission(int32 Vehicle);
@@ -449,7 +449,8 @@ private:
     void Freeze(bool Paused);
     void Stop(const FString& Reason);
     FVector QuayPark(int32 Lane) const;
-    FVector QueueQuay(int32 STS) const;
+    FVector QueueQuay(int32 STS,int32 Position=0) const;
+    void ReleaseSecondSTSStandby(int32 Vehicle);
     FVector CargoQuay(int32 CargoIndex) const;
     FVector FleetPark(int32 Vehicle) const;
     FVector YardHandover(const FSiteYardSlot& Slot) const;

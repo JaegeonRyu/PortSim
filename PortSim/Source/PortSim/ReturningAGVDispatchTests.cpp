@@ -74,6 +74,26 @@ bool FReturningAGVDispatchTest::RunTest(const FString& Parameters)
         Pickup.Stage=6; Pickup.STS=STS; Pickup.Cargo=0; Pickup.bParkingDeparture=true;
         TestTrue(FString::Printf(TEXT("Depot route reaches expanded STS %d"),STS+1),Site->PlanRoadRoute(0,false));
     }
+    for(int32 STS=0;STS<9;++STS)
+    {
+        auto* V=Site->Vehicles[0].Get(); V->ResetVehicle(Site->FleetPark(0));
+        Site->Manifest[0].STS=STS;
+        auto& Waiting=Site->Jobs[0]; Waiting=FSiteTransfer();
+        Waiting.Stage=7; Waiting.STS=STS; Waiting.bSecondSTSStandby=true; Waiting.bParkingDeparture=true;
+        const FVector Second=Site->QueueQuay(STS,1),Front=Site->QueueQuay(STS);
+        TestTrue(TEXT("Two STS waiting positions have separate chassis footprints"),FVector::Dist2D(Second,Front)>1500.);
+        TestTrue(FString::Printf(TEXT("Second vehicle has a directed approach to STS %d"),STS+1),Site->PlanRoadRoute(0,false));
+        TestTrue(TEXT("Second approach ends at its own bay"),!Waiting.Route.IsEmpty() && Waiting.Route.Last().Equals(Second,.1f));
+        V->SetActorLocationAndRotation(Second,FRotator::ZeroRotator);
+        Waiting.Stage=8; Waiting.bParkingDeparture=false;
+        const auto Arrived=Waiting;
+        Waiting.Stage=7; Waiting.bSecondSTSStandby=false;
+        TestTrue(TEXT("Arrived second vehicle can advance to the front bay without a U-turn"),Site->PlanRoadRoute(0,false));
+        TestTrue(TEXT("Promotion keeps the front bay endpoint"),!Waiting.Route.IsEmpty() && Waiting.Route.Last().Equals(Front,.1f));
+        Waiting=Arrived;
+        Site->ReleaseSecondSTSStandby(0);
+        TestEqual(TEXT("Unused second vehicle gets a depot return route"),Waiting.Stage,FSiteTransfer::ReturnToStandby);
+    }
     World->DestroyWorld(false); return true;
 }
 #endif

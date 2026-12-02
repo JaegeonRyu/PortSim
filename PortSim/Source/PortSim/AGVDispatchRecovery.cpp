@@ -27,7 +27,7 @@ bool APortSiteLogistics::CanReleaseParkedStandby(int32 Vehicle) const
 {
     const auto& J=Jobs[Vehicle];const auto* V=Vehicles[Vehicle].Get();
     return bDepotParking && LaneCount==9 && J.Stage==7 && NextVehicles.IsValidIndex(J.STS) &&
-        NextVehicles[J.STS]==Vehicle && !V->Emergency.Active && !V->bDriveFault && V->PayloadKg==0 &&
+        (NextVehicles[J.STS]==Vehicle || J.bSecondSTSStandby) && !V->Emergency.Active && !V->bDriveFault && V->PayloadKg==0 &&
         V->Speed<=.1f && !TrafficRecoveryTargets.Contains(V->VehicleID) &&
         V->GetActorLocation().Equals(FleetPark(Vehicle),AGVReference::DockingAccuracyCm+1.f);
 }
@@ -101,7 +101,10 @@ void APortSiteLogistics::ReassignBlockedParkingVehicles()
         }
         if(Best==INDEX_NONE) continue;
 
-        if(Standby) NextVehicles[S]=Best;
+        if(Standby)
+        {
+            if(!J.bSecondSTSStandby) NextVehicles[S]=Best;
+        }
         else
         {
             if(NextVehicles[S]==Best)NextVehicles[S]=INDEX_NONE;
