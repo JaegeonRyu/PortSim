@@ -158,6 +158,13 @@ FVector APortAGVActor::CargoPosition() const
     return DeckPosition(ActiveDeckOffsetCm);
 }
 
+bool APortAGVActor::HasSecuredCargoAtDeck(const APortContainerActor* Cargo) const
+{
+    return IsValid(Cargo) && Cargo->LocationOwner==ECargoOwner::AGV &&
+        Cargo->GetAttachParentActor()==this && !Cargo->GetBody()->IsSimulatingPhysics() &&
+        Cargo->GetActorLocation().Equals(CargoPosition(),AGVReference::SecuredCargoPositionToleranceCm);
+}
+
 FVector APortAGVActor::DeckPosition(float OffsetCm) const
 {
     return GetActorLocation()+GetActorRightVector()*OffsetCm+FVector(0,0,349.5f);
@@ -281,14 +288,18 @@ void APortAGVActor::SetFMSCommand(FVector Target,int32 NodeIndex,int32 NodeCount
     }
     bIncidentFMSPending=false;
     const bool NewNode=!Sensors.FMSNextNode.Equals(Target,.01f) || Sensors.FMSNodeIndex!=NodeIndex;
+    if(Docking && (NewNode || !Sensors.bDockingNode || DockingAxis.IsNearlyZero() || !ExpectedDockingAxis.IsNearlyZero()))
+    {
+        FVector Axis=ExpectedDockingAxis.IsNearlyZero()?
+            (Target-Sensors.FMSNextNode).GetSafeNormal2D():ExpectedDockingAxis.GetSafeNormal2D();
+        // A repaired route can promote the SAME node to a docking command.
+        // Its old/new node delta is zero; retain the real approach direction
+        // so the drive can brake and reverse if it passes the dock station.
+        if(Axis.IsNearlyZero()) Axis=(Target-GetActorLocation()).GetSafeNormal2D();
+        if(!Axis.IsNearlyZero()) DockingAxis=Axis;
+    }
     if(NewNode)
     {
-        if(Docking)
-        {
-            const FVector Axis=ExpectedDockingAxis.IsNearlyZero()?
-                (Target-Sensors.FMSNextNode).GetSafeNormal2D():ExpectedDockingAxis.GetSafeNormal2D();
-            if(!Axis.IsNearlyZero()) DockingAxis=Axis;
-        }
         const FVector Desired=(Target-GetActorLocation()).GetSafeNormal2D();
         // Select forward/reverse once at the first node and keep that gear for
         // the full FMS route. Re-evaluating it at every sampled corner could

@@ -2176,6 +2176,8 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         const FVector Via=P(ApronSpine,ApronDestinationY);
         RouteFound=Network.Find(Start,Via,Candidate,Cost);
         if(RouteFound) SiteLogistics::AddUniqueRoutePoint(Candidate,Goal);
+        else if(HasIncidentRoadClosure())
+            RouteFound=Network.Find(Start,Goal,Candidate,Cost);
     }
     else if(Job.Stage==3)
     {
@@ -2541,6 +2543,11 @@ void APortSiteLogistics::BeginTrafficFrame()
             { Segments->RemoveAt(0); ReservationIndex.Set(ID,*Segments); }
             continue;
         }
+        // Crossing an FMS gate advances its index before the next road is
+        // admitted. Keep the traversed corridor while the chassis is moving;
+        // MoveVehicle replaces it atomically on admission, or stops the car
+        // before releasing a rejected claim. Never leave a rolling AGV unleased.
+        if(Jobs.IsValidIndex(I) && Vehicles[I]->Speed>0.f && RoadReservations.Contains(ID)) continue;
         RoadReservations.Remove(ID); RoadReservationEndWaypoint.Remove(ID); ReservationIndex.Remove(ID); RoadTargets.Remove(ID);
     }
     FinishedRoadSegments.Reset();
@@ -2719,7 +2726,10 @@ bool APortSiteLogistics::MoveVehicle(APortAGVActor* Vehicle,FVector Target,float
              Job.Stage==3?
                 FVector(1,0,0):FVector(0,1,0)):FVector::ZeroVector;
         Vehicle->SetFMSCommand(Target,Job.Waypoint,Job.Route.Num(),Docking,Acceptance,DockingAxis);
-        if(!Docking && Job.Route.IsValidIndex(Job.Waypoint+1) &&
+        const int32* GateLeaseEnd=RoadReservationEndWaypoint.Find(Vehicle->VehicleID);
+        const bool HasGateLease=LaneCount!=9 || (RoadReservations.Contains(Vehicle->VehicleID) &&
+            GateLeaseEnd && Job.Waypoint<=*GateLeaseEnd);
+        if(!Docking && HasGateLease && Job.Route.IsValidIndex(Job.Waypoint+1) &&
             (Job.Waypoint>0 || Job.bRouteStartValid) && AGVTrafficGeometry::PassedRoadGate(
                 Job.Waypoint>0?Job.Route[Job.Waypoint-1]:Job.RouteStart,Target,Job.Route[Job.Waypoint+1],
                 Vehicle->GetActorLocation(),Vehicle->PlannedMotionDirection(Target)))
@@ -4294,9 +4304,12 @@ bool APortSiteLogistics::Validate(FString& Error) const
             if(!ExportCargo.IsValidIndex(Job.ExportIndex) ||
                 (Job.Actor.IsValid() && Job.Actor!=ExportCargo[Job.ExportIndex].Actor) ||
                 (Job.Actor.IsValid() && Job.Actor->LocationOwner==ECargoOwner::AGV &&
-                    (Job.Actor->GetAttachParentActor()!=Vehicles[Lane] ||
-                        !Job.Actor->GetActorLocation().Equals(Vehicles[Lane]->CargoPosition(),1.f))))
-            { Error=TEXT("Export transfer cargo ownership mismatch"); return false; }
+                    !Vehicles[Lane]->HasSecuredCargoAtDeck(Job.Actor.Get())))
+            { Error=FString::Printf(TEXT("Export transfer cargo ownership mismatch: vehicle=%d export=%d stage=%d actor=%s expected=%s owner=%d parent=%s offset_cm=%.4f"),
+                Vehicles[Lane]->VehicleID,Job.ExportIndex,Job.Stage,*GetNameSafe(Job.Actor.Get()),
+                *GetNameSafe(ExportCargo.IsValidIndex(Job.ExportIndex)?ExportCargo[Job.ExportIndex].Actor.Get():nullptr),
+                Job.Actor.IsValid()?int32(Job.Actor->LocationOwner):-1,*GetNameSafe(Job.Actor.IsValid()?Job.Actor->GetAttachParentActor():nullptr),
+                Job.Actor.IsValid()?FVector::Distance(Job.Actor->GetActorLocation(),Vehicles[Lane]->CargoPosition()):-1.); return false; }
             continue;
         }
         if(Job.Stage>=FSiteTransfer::ToCharge)
@@ -4332,7 +4345,9 @@ bool APortSiteLogistics::Validate(FString& Error) const
                     AGVReference::DockingAccuracyCm) || Vehicles[Lane]->Speed>.1f)))
             { Error=TEXT("Queued AGV is not routed/stopped at its STS waiting bay"); return false; }
             if (Vehicles[Lane]->Speed>0 && !RoadReservations.Contains(Vehicles[Lane]->VehicleID))
-            { Error=TEXT("Queued AGV moved without a road reservation"); return false; }
+            { Error=FString::Printf(TEXT("Queued AGV moved without a road reservation: vehicle=%d stage=%d speed=%.9f waypoint=%d/%d finished=%d pos=%s"),
+                Vehicles[Lane]->VehicleID,Job.Stage,Vehicles[Lane]->Speed,Job.Waypoint,Job.Route.Num(),FinishedRoadSegments.Contains(Vehicles[Lane]->VehicleID)?1:0,
+                *Vehicles[Lane]->GetActorLocation().ToCompactString()); return false; }
             continue;
         }
         if(Job.ReturnSTS!=INDEX_NONE &&
@@ -4451,7 +4466,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
         const int32 Prepared=PreparedCargo[STS];
         if(AssignedVehicle==INDEX_NONE && PreparedStarted[STS] && Manifest.IsValidIndex(Prepared) &&
             Manifest[Prepared].State==1 && Manifest[Prepared].Actor.Get()==Crane->CargoActor &&
-            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=4) continue;
+            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=5) continue;
         if(!Jobs.IsValidIndex(AssignedVehicle) || Jobs[AssignedVehicle].Slot==INDEX_NONE ||
             (Jobs[AssignedVehicle].Actor.Get()!=Crane->CargoActor &&
                 (!Manifest.IsValidIndex(Jobs[AssignedVehicle].ExtraCargo) || Manifest[Jobs[AssignedVehicle].ExtraCargo].Actor.Get()!=Crane->CargoActor)))

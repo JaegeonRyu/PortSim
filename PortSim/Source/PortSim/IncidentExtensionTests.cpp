@@ -27,6 +27,8 @@ bool FIncidentExtensionTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Remove localization outage without inventing an absolute fix"),Command(TEXT("localization_loss"),true));
     TestTrue(TEXT("Repair still requires an approved node fix"),V->bIncidentNeedsPositionFix&&!V->Sensors.bTransponderLocked);
     for(int I=0;I<700&&V->bIncidentNeedsPositionFix;++I){V->SetFMSCommand(Goal,0,1,true);V->MoveToPosition(Goal,.1f);}
+    AddInfo(FString::Printf(TEXT("Navigation repair: pos=%s goal=%s speed=%.6f heading=%s error=%.4f needs_fix=%d"),
+        *V->GetActorLocation().ToCompactString(),*Goal.ToCompactString(),V->Speed,*V->GetActorRightVector().ToCompactString(),V->Sensors.PositionErrorCm,V->bIncidentNeedsPositionFix?1:0));
     TestTrue(TEXT("Vehicle reacquires its transponder at the real destination"),V->Sensors.bTransponderLocked&&!V->bIncidentNeedsPositionFix&&V->GetActorLocation().Equals(Goal,6));
     const float FixedError=V->Sensors.PositionErrorCm;V->Sensors.PositionErrorCm=50;
     TestFalse(TEXT("Nominal operation still rejects a bad absolute fix"),V->LocalizationObservationValid());V->Sensors.PositionErrorCm=FixedError;

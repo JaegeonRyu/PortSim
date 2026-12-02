@@ -23,6 +23,11 @@ def surface_material(root,folder,prefix):
     unreal.MaterialEditingLibrary.recompile_material(mat);unreal.EditorAssetLibrary.save_loaded_asset(mat);return mat
 
 def lods(mesh,ratios=(1.,.5,.22,.08)):
+    # FastBuild requires an authored MeshDescription for EVERY LOD. Our lower
+    # LODs are reduction recipes, so they must use the editor mesh builder.
+    # A warm DDC can hide this until a teammate opens the asset on a new PC.
+    # Recreate legacy FastBuild assets with repair_equipment_assets.py first;
+    # bDoFastBuild is protected and cannot be changed through UE Python.
     subsystem=unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
     if subsystem is None:subsystem=unreal.new_object(unreal.StaticMeshEditorSubsystem)
     options=unreal.StaticMeshReductionOptions();options.auto_compute_lod_screen_size=False
@@ -37,6 +42,7 @@ def lods(mesh,ratios=(1.,.5,.22,.08)):
     rows=[dict(lod=i,vertices=mesh.get_num_vertices(i),triangles=mesh.get_num_triangles(i)) for i in range(mesh.get_num_lods())]
     unreal.log('EQUIPMENT_LODS '+mesh.get_name()+' '+str(rows))
     if len(rows)!=4:raise RuntimeError('Expected four LODs: '+mesh.get_name())
+    if any(r['vertices']<=0 or r['triangles']<=0 for r in rows):raise RuntimeError('Empty generated LOD: '+mesh.get_name())
     # UE's reducer has a small-mesh floor; 64-triangle hubs are already below
     # the useful reduction budget and may remain identical across LODs.
     if rows[0]['triangles']>128 and rows[3]['triangles']>=rows[0]['triangles']:raise RuntimeError('LOD reduction failed')

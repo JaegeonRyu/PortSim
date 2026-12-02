@@ -65,3 +65,29 @@ at LOD0 before visibility/LOD selection. No FPS improvement is inferred from thi
   the injected faults: setup stopped at `Could not create supported pre-discharge
   yard plan`, including a retry with environment seed 20261006. These integration
   scenarios are not claimed as passing. Logs: `Saved/Logs/DGTSTSFault_*.log`.
+
+## Transfer opening correction — 2026-12-02
+
+Removed the two mid-height transverse ties across Y at X=0 and X=3048, Z=2250.
+The replacement horizontal sills run along X between the legs on the two outer
+side frames (Y≈±868 cm). Each diagonal starts on top of its sill at Z=2340 and
+ends at the opposite upper leg, matching the reference's horizontal-under-diagonal
+arrangement. The central wire/load passage is open; operational hoist, trolley,
+gantry, collision components and the other three exterior meshes are unchanged.
+
+The Blender exporter checks the actual portal mesh with 45 BVH rays through the
+rail planes: X=-125…3175 cm, Y=-700…700 cm and Z=2050…2450 cm. All are clear.
+The UE close-up review places a suspended load at the waterside rail crossing
+(`preview_dgt_sts.py -STSFrameReview`, `Saved/Screenshots/DGT_STS_FrameClearance.png`).
+
+Validation: 7/8 STS native tests pass, including exterior attachments and coordinated
+transfer; `DepartureClearance` fails with `Crane profile unavailable`. Wave pickup
+passes. No native code was changed by this visual correction. Portal remains
+3,324 triangles at LOD0; the complete four-part exterior is 4,500 triangles.
+
+Follow-up: removed all four switchback stair flights, their treads, landings,
+stringers and handrails, plus the tower service ladder and rungs. No replacement
+access structure is placed in the hoist travel area. The 45 clearance rays still
+pass. Portal LOD0 is now 2,220 triangles (1,104 fewer); the four-part exterior
+is 3,396 triangles. `--portal-only` generation and `-STSPortalOnly` import allow
+updating this frame without regenerating the booms or trolley.

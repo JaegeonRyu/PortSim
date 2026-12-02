@@ -58,6 +58,7 @@ public:
     bool MoveToPosition(FVector Target, float Dt, bool StopAtTarget=true);
     FVector PlannedMotionDirection(FVector Target) const;
     FVector CargoPosition() const;
+    bool HasSecuredCargoAtDeck(const APortContainerActor* Cargo) const;
     FVector DeckPosition(float OffsetCm) const;
     void SetPayload(float GrossMassKg) { PayloadKg=FMath::Max(0.f,GrossMassKg); }
     void SetFMSCommand(FVector Target,int32 NodeIndex,int32 NodeCount,bool Docking,float AcceptanceCm=-1.f,
