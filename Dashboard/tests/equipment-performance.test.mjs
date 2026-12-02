@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createDashboardServer} from '../server.mjs';
-import {equipmentPerformance,renderEquipmentPerformance,performanceColumnsFor} from '../public/equipment-performance.mjs';
+import {equipmentPerformance,renderEquipmentPerformance,performanceColumnsFor,renderAGVAverageUtilization} from '../public/equipment-performance.mjs';
 const actor=(type='sts')=>({type,performance:{schema_version:2,crane_containers_per_hour:30,nmph:36,gross_moves:30,productive_moves:25,rehandle_moves:5,productive_mph:50,observed_seconds:3600,working_seconds:1800,handled_containers:30,berth:{berth_id:1,handled_containers:80,operation_seconds:7200}}});
 test('utilization and crane productivity use gross observation hours',()=>{
  assert.deepEqual(equipmentPerformance(actor()),{utilization:50,crane:30,berth:null});
@@ -58,4 +58,12 @@ test('productivity columns follow equipment type and old observations are not re
  const old=actor();old.performance.schema_version=1;assert.equal(equipmentPerformance(old).crane,null);
  assert.match(renderEquipmentPerformance(actor()),/GMPH/);assert.match(renderEquipmentPerformance(actor()),/NMPH 36.0/);
  assert.match(renderEquipmentPerformance(actor('rmg')),/유효 50.0/);
+});
+
+test('AGV average uses all working AGVs with valid observations only',()=>{
+ const working=(percent)=>({...actor('agv'),state:'working',performance:{schema_version:2,observed_seconds:100,working_seconds:percent}});
+ const fleet=[working(20),working(80),{...working(100),state:'idle'},{...working(100),state:'fault'},{...working(100),type:'sts'},{type:'agv',state:'working'}];
+ assert.ok(renderAGVAverageUtilization(fleet).includes('AGV 평균 50.0% (2대)'));
+ assert.ok(renderAGVAverageUtilization([]).includes('AGV 평균 — (0대)'));
+ assert.ok(renderAGVAverageUtilization([working(0)]).includes('AGV 평균 0.0% (1대)'));
 });

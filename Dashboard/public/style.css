@@ -34,3 +34,5 @@
 @media(max-width:1550px){.full-equipment .monitor-grid{grid-template-columns:minmax(0,1fr)}.full-equipment .inspector{position:static}}
 
 .productivity-basis{display:block;font-size:10px;line-height:1.4;color:var(--muted,#82959d);white-space:nowrap}
+
+.agv-average-utilization{display:inline-block;margin-left:8px;font-size:11px;font-weight:500;color:#285e50;white-space:nowrap}

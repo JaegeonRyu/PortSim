@@ -27,3 +27,9 @@ export function renderEquipmentPerformance(actor,{compact=false,showCrane=!compa
  const berthCell=actor?.type==='vessel'?cell(result.berth,berth):empty;
  return utilizationCell+(showCrane?(['sts','rmg'].includes(actor?.type)?craneCell:empty):'')+(showBerth?berthCell:'');
 }
+
+export function renderAGVAverageUtilization(actors){
+ const values=actors.filter(a=>a.type==='agv'&&a.state==='working').map(a=>equipmentPerformance(a).utilization).filter(v=>v!==null);
+ const average=values.length?values.reduce((sum,v)=>sum+v,0)/values.length:null;
+ return '<span class="agv-average-utilization" title="전체 AGV 중 현재 작업 중인 AGV의 가동률 산술평균입니다. 검색·페이지와 무관하며 미관측 값은 제외합니다.">AGV 평균 '+(average===null?'—':average.toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:1})+'%')+' ('+values.length+'대)</span>';
+}
