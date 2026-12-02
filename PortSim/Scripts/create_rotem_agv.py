@@ -8,12 +8,16 @@ import bmesh
 import math
 from pathlib import Path
 from mathutils import Matrix
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from equipment_atlas import atlas, decal, prepare_uvs
 
 OUT = Path(__file__).resolve().parents[1] / 'Content/PortSim/Assets/SourceFiles/RotemAGV'
 OUT.mkdir(parents=True, exist_ok=True)
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.object.delete(use_global=False)
 bpy.context.preferences.filepaths.save_version = 0
+surface=atlas(OUT,'AGV',(.012,.19,.62),['HYUNDAI','Rotem','Dongwon Global Terminal Busan','Dongwon','',''])
 
 def material(name, rgb, metal=0, rough=.4):
     m = bpy.data.materials.new('AGV_' + name)
@@ -37,12 +41,7 @@ lamp = material('Headlamp', (.85,.92,1), .45, .2)
 
 def finish(obj, mat, bevel=0):
     obj.data.materials.append(mat)
-    if bevel:
-        mod = obj.modifiers.new('Manufactured edge radii', 'BEVEL')
-        mod.width = bevel / 100
-        mod.segments = 3
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.modifier_apply(modifier=mod.name)
+    # Edge radii are intentionally omitted in this fleet-scale model.
     return obj
 
 def box(name, pos, size, mat, bevel=1.5):
@@ -53,33 +52,26 @@ def box(name, pos, size, mat, bevel=1.5):
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     return finish(obj, mat, bevel)
 
-def cylinder(name, pos, radius, depth, mat, axis='X', vertices=48):
+def cylinder(name, pos, radius, depth, mat, axis='X', vertices=12):
     bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius/100,
         depth=depth/100, location=[v/100 for v in pos])
     obj = bpy.context.object
     obj.name = name
+    for face in obj.data.polygons: face.use_smooth = len(face.vertices)==4
     if axis == 'X': obj.rotation_euler[1] = math.pi/2
     elif axis == 'Y': obj.rotation_euler[0] = math.pi/2
     return finish(obj, mat, .6)
 
 def text(name, value, pos, height, right, normal):
-    curve = bpy.data.curves.new(name, 'FONT')
-    curve.body = value
-    curve.align_x = 'CENTER'
-    curve.align_y = 'CENTER'
-    curve.size = height/100
-    curve.extrude = .0004
-    obj = bpy.data.objects.new(name, curve)
-    bpy.context.collection.objects.link(obj)
-    obj.location = [v/100 for v in pos]
-    obj.rotation_euler = Matrix((right,(0,0,1),normal)).transposed().to_euler()
-    curve.materials.append(white)
-    bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
-    bpy.ops.object.convert(target='MESH')
-    obj.select_set(False)
+    tile=['HYUNDAI','Rotem','Dongwon Global Terminal Busan','Dongwon'].index(value)
+    return decal(name,pos,height*max(2,len(value)*.65),height*1.5,right,normal,surface,tile)
 
 def export(name):
+    # Cabinet seams, locks and fasteners are represented by the door atlas.
+    for o in list(bpy.context.scene.objects):
+        if o.name.startswith(('Door edge trim','Recessed latch','Door handle','Warning plate','Vent lower lip')):
+            bpy.data.objects.remove(o,do_unlink=True)
+    prepare_uvs()
     bpy.ops.object.select_all(action='SELECT')
     bpy.context.view_layer.objects.active = bpy.context.selected_objects[0]
     bpy.ops.object.convert(target='MESH')
@@ -99,10 +91,7 @@ def export(name):
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
     bm.to_mesh(obj.data)
     bm.free()
-    bpy.ops.object.mode_set(mode='EDIT')
-    bpy.ops.mesh.select_all(action='SELECT')
-    bpy.ops.uv.cube_project(cube_size=1)
-    bpy.ops.object.mode_set(mode='OBJECT')
+    # Preserve atlas quad UVs; primitive meshes already have their own UVs.
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT / (name+'.blend')))
     bpy.ops.export_scene.fbx(filepath=str(OUT / (name+'.fbx')), use_selection=True,
         object_types={'MESH'}, add_leaf_bones=False, bake_anim=False,
@@ -137,6 +126,7 @@ for side in (-1,1):
     for y in (-180,180):
         box('Battery cabinet', (side*163,y,112), (60,344,95), dark, 3)
         box('Blue service door', (side*195,y,115), (5,317,85), blue, 2)
+        decal('Door surface',(side*198,y,115),317,85,(0,side,0),(side,0,0),surface,6)
         for edge in (-1,1):
             box('Door edge trim', (side*198,y+edge*158,115), (2,3,85), silver, .3)
             for z in (88,142):
@@ -181,27 +171,12 @@ export('SM_RotemAGV_Body')
 
 # Replacement meshes use the same 100 cm cylinder envelope and local Z axle as
 # the original engine cylinder. Component transforms and animation stay intact.
-bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=.5, depth=1)
-tire=bpy.context.object
-tire.name='Rounded industrial tire'
-finish(tire,rubber,7)
-for end in (-1,1):
-    bpy.ops.mesh.primitive_torus_add(major_radius=.385,minor_radius=.018,
-        major_segments=64,minor_segments=8,location=(0,0,end*.493))
-    finish(bpy.context.object,rubber)
-for i in range(48):
-    a=2*math.pi*i/48
-    tread=box('Tread block',(49*math.cos(a),49*math.sin(a),0),(1.8,3.8,65),rubber,.4)
-    tread.rotation_euler.z=a
+bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=.5, depth=1)
+for face in bpy.context.object.data.polygons: face.use_smooth = len(face.vertices)==4
+finish(bpy.context.object,rubber)
 export('SM_RotemAGV_Tire')
-
-cylinder('Alloy rim',(0,0,0),50,100,silver,'Z',64)
+cylinder('Alloy rim',(0,0,0),50,100,silver,'Z',16)
 for end in (-1,1):
-    cylinder('Dark rim dish',(0,0,end*50),39,2,dark,'Z',64)
-    cylinder('Hub cap',(0,0,end*52),24,4,silver,'Z',48)
-    for i in range(10):
-        a=2*math.pi*i/10
-        cylinder('Wheel nut',(30*math.cos(a),30*math.sin(a),end*52),3,4,silver,'Z',6)
-        cylinder('Cooling hole',(43*math.cos(a),43*math.sin(a),end*51.5),3,1,black,'Z',12)
+    decal('Hub surface',(0,0,end*50.1),100,100,(end,0,0),(0,0,end),surface,7)
 export('SM_RotemAGV_Hub')
 print('PORTSIM_ROTEM_SOURCE_PASS')

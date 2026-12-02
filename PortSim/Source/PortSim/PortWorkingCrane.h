@@ -137,6 +137,8 @@ public:
     UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Failures") bool bRailSafetyHold=false;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Operation") TObjectPtr<APortContainerActor> CargoActor;
 private:
+    void BuildSTSExterior();
+    void BuildRMGExterior();
     friend class FEquipmentRecoveryTest;
     friend class FMovingPickupRecoveryTest;
     friend class FLoggedSeaPickupTest;

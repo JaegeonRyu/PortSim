@@ -4,6 +4,9 @@
 import unreal
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from equipment_lods import surface_material,lods
 
 root = Path(unreal.Paths.project_dir())
 folder = '/Game/PortSim/Assets/Models/RotemAGV'
@@ -38,6 +41,7 @@ for name,(color,metal,rough) in palette.items():
     unreal.EditorAssetLibrary.save_loaded_asset(mat)
     materials['AGV_'+name] = mat
 
+materials['AGV_Atlas']=surface_material(root/'Content/PortSim/Assets/SourceFiles/RotemAGV',folder,'AGV')
 report = []
 for part in ('Body','Tire','Hub'):
     name = 'SM_RotemAGV_' + part
@@ -79,7 +83,7 @@ for part in ('Body','Tire','Hub'):
         raise RuntimeError('Unexpected body scale/orientation: '+str(extent))
     if part == 'Tire' and not (49 < extent.x < 52 and 49 < extent.z < 52):
         raise RuntimeError('Unexpected tire envelope: '+str(extent))
-    report.append(dict(part=part,extent=[extent.x,extent.y,extent.z],materials=slots))
+    report.append(dict(part=part,extent=[extent.x,extent.y,extent.z],materials=slots,lods=lods(mesh)))
 report_path = root/'Saved/Reports/RotemAGV_Import.json'
 report_path.parent.mkdir(parents=True,exist_ok=True)
 report_path.write_text(json.dumps(report,indent=2),encoding='utf-8')

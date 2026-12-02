@@ -113,6 +113,8 @@ void APortWorkingCrane::Configure(int32 Number,bool bQuayside,FVector Source,FVe
     for(const auto& Part:TelescopeArms) Part->SetMaterial(0,Material(TEXT("Steel")));
     for(const auto& Part:SpreaderEndBeams) Part->SetMaterial(0,Material(bSTS?TEXT("CraneYellow"):TEXT("Target")));
     for(const auto& Part:TwistLocks) Part->SetMaterial(0,Material(TEXT("Steel")));
+    if(!bSTS) BuildRMGExterior();
+    else if(STSProfile.bReady) BuildSTSExterior();
     if (bCreateCargo)
     {
     FActorSpawnParameters Params;
