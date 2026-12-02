@@ -110,8 +110,7 @@ void APortSiteLogistics::AdvanceExport(int32 Lane,float Dt)
         break;
     case 4:
         if(!RMG->IsAGVHandoverComplete()) return;
-        if(Cargo->GetAttachParentActor()!=Vehicle || Cargo->GetBody()->IsSimulatingPhysics() ||
-            Cargo->LocationOwner!=ECargoOwner::AGV || !Cargo->GetActorLocation().Equals(Vehicle->CargoPosition(),10.f) || Vehicle->Speed>.1f)
+        if(!Vehicle->HasSecuredCargoAtDeck(Cargo) || Vehicle->Speed>.1f)
         { HoldTransfer(Lane,TEXT("적하 RMG/AGV 정렬 오류")); return; }
         Yard[Job.Slot].Occupied=false;
         Booking.HandoverMask|=1;

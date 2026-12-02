@@ -4284,9 +4284,12 @@ bool APortSiteLogistics::Validate(FString& Error) const
             if(!ExportCargo.IsValidIndex(Job.ExportIndex) ||
                 (Job.Actor.IsValid() && Job.Actor!=ExportCargo[Job.ExportIndex].Actor) ||
                 (Job.Actor.IsValid() && Job.Actor->LocationOwner==ECargoOwner::AGV &&
-                    (Job.Actor->GetAttachParentActor()!=Vehicles[Lane] ||
-                        !Job.Actor->GetActorLocation().Equals(Vehicles[Lane]->CargoPosition(),1.f))))
-            { Error=TEXT("Export transfer cargo ownership mismatch"); return false; }
+                    !Vehicles[Lane]->HasSecuredCargoAtDeck(Job.Actor.Get())))
+            { Error=FString::Printf(TEXT("Export transfer cargo ownership mismatch: vehicle=%d export=%d stage=%d actor=%s expected=%s owner=%d parent=%s offset_cm=%.4f"),
+                Vehicles[Lane]->VehicleID,Job.ExportIndex,Job.Stage,*GetNameSafe(Job.Actor.Get()),
+                *GetNameSafe(ExportCargo.IsValidIndex(Job.ExportIndex)?ExportCargo[Job.ExportIndex].Actor.Get():nullptr),
+                Job.Actor.IsValid()?int32(Job.Actor->LocationOwner):-1,*GetNameSafe(Job.Actor.IsValid()?Job.Actor->GetAttachParentActor():nullptr),
+                Job.Actor.IsValid()?FVector::Distance(Job.Actor->GetActorLocation(),Vehicles[Lane]->CargoPosition()):-1.); return false; }
             continue;
         }
         if(Job.Stage>=FSiteTransfer::ToCharge)

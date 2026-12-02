@@ -22,6 +22,9 @@ namespace AGVReference
     constexpr float LoadedAccelerationCmPerSecondSquared=40.f;
     constexpr float PositionAccuracyCm=2.5f;
     constexpr float DockingAccuracyCm=5.f;
+    // Simulation restraint tolerance, shared with RMG seating and export checks.
+    // This is not an OEM navigation accuracy specification.
+    constexpr float SecuredCargoPositionToleranceCm=10.f;
     // A one-degree centreline tolerance becomes roughly 12 cm at a 45 ft
     // container corner.  Keep the heading tight enough for the RMG's
     // independent twistlock corner sensors instead of accepting centre-only alignment.

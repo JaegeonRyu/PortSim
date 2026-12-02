@@ -2,6 +2,7 @@
 #include "PortWorkingCrane.h"
 #include "PortContainerActor.h"
 #include "PortAGVActor.h"
+#include "AGVReference.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
@@ -15,7 +16,7 @@ bool APortWorkingCrane::SecureRMGToAGV()
         !Observation.bAGVAligned || !AGVAligned() || !Observation.bCargoSupported || !CargoSupported() ||
         !Observation.AllLocked() || !Observation.bLanded ||
         Observation.SpreaderVelocity.Size()>STSProfile.SettleSpeed ||
-        !CargoActor->GetActorLocation().Equals(HandoverAGV->CargoPosition(),FMath::Min(10.f,STSProfile.LandingTolerance)) ||
+        !CargoActor->GetActorLocation().Equals(HandoverAGV->CargoPosition(),FMath::Min(AGVReference::SecuredCargoPositionToleranceCm,STSProfile.LandingTolerance)) ||
         CargoActor->GetActorUpVector().Z<.99f ||
         CargoActor->GetAttachParentActor()!=this || CargoActor->GetBody()->IsSimulatingPhysics() ||
         !DestinationClear()) return false;

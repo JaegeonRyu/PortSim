@@ -70,6 +70,15 @@ bool FRMGAGVHandoverTest::RunTest(const FString& Parameters)
         Cargo->GetAttachParentActor()==Vehicle && !Cargo->GetBody()->IsSimulatingPhysics());
     TestEqual(TEXT("Ownership transfers before empty hoist"),Cargo->LocationOwner,ECargoOwner::AGV);
     TestEqual(TEXT("Payload transfers before AGV departure"),Vehicle->PayloadKg,Cargo->MassKg);
+    const FTransform Seated=Cargo->GetActorTransform();
+    Cargo->AddActorWorldOffset(FVector(5,0,0));
+    TestTrue(TEXT("Measured seated pose within restraint tolerance remains valid for export"),Vehicle->HasSecuredCargoAtDeck(Cargo));
+    Cargo->AddActorWorldOffset(FVector(10,0,0));
+    TestFalse(TEXT("Cargo drifting beyond the restraint tolerance is rejected"),Vehicle->HasSecuredCargoAtDeck(Cargo));
+    Cargo->SetActorTransform(Seated);
+    Cargo->SetLocationOwner(ECargoOwner::RMG);
+    TestFalse(TEXT("Deck position alone cannot substitute for AGV ownership"),Vehicle->HasSecuredCargoAtDeck(Cargo));
+    Cargo->SetLocationOwner(ECargoOwner::AGV);
     // Continue the empty-hoist phase after the vehicle has left the dock.
     Crane->bCarrying=false; Crane->Stage=6;
     for(bool& Lock:Crane->CornerLocked) Lock=false;

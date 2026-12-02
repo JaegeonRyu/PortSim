@@ -158,6 +158,13 @@ FVector APortAGVActor::CargoPosition() const
     return DeckPosition(ActiveDeckOffsetCm);
 }
 
+bool APortAGVActor::HasSecuredCargoAtDeck(const APortContainerActor* Cargo) const
+{
+    return IsValid(Cargo) && Cargo->LocationOwner==ECargoOwner::AGV &&
+        Cargo->GetAttachParentActor()==this && !Cargo->GetBody()->IsSimulatingPhysics() &&
+        Cargo->GetActorLocation().Equals(CargoPosition(),AGVReference::SecuredCargoPositionToleranceCm);
+}
+
 FVector APortAGVActor::DeckPosition(float OffsetCm) const
 {
     return GetActorLocation()+GetActorRightVector()*OffsetCm+FVector(0,0,349.5f);
