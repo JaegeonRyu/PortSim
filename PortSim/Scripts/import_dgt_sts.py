@@ -15,8 +15,13 @@ for name,color,metal in [('Blue',(.012,.12,.38),.25),('Steel',(.045,.065,.085),.
     for value,prop in ((metal,unreal.MaterialProperty.MP_METALLIC),(.48,unreal.MaterialProperty.MP_ROUGHNESS)):
         n=unreal.MaterialEditingLibrary.create_material_expression(mat,unreal.MaterialExpressionConstant);n.set_editor_property('r',value);unreal.MaterialEditingLibrary.connect_material_property(n,'',prop)
     unreal.MaterialEditingLibrary.recompile_material(mat);unreal.EditorAssetLibrary.save_loaded_asset(mat);materials['STS_'+name]=mat
-materials['STS_Atlas']=surface_material(source,folder,'STS');report=[]
+materials['STS_Atlas']=(unreal.load_asset(folder+'/M_STS_Atlas') if '-STSPortalOnly' in unreal.SystemLibrary.get_command_line() else surface_material(source,folder,'STS'));report=[]
 for part in ('Portal','WaterBoom','LandBoom','Trolley'):
+    if '-STSPortalOnly' in unreal.SystemLibrary.get_command_line() and part!='Portal':
+        mesh=unreal.load_asset(folder+'/SM_DGT_STS_'+part)
+        levels=[dict(lod=i,vertices=mesh.get_num_vertices(i),triangles=mesh.get_num_triangles(i)) for i in range(mesh.get_num_lods())]
+        report.append(dict(part=part,lods=levels,material_slots=len(mesh.static_materials)))
+        continue
     name='SM_DGT_STS_'+part;options=unreal.FbxImportUI()
     options.import_mesh=True;options.import_as_skeletal=False;options.import_materials=False;options.import_textures=False
     options.automated_import_should_detect_type=False;options.mesh_type_to_import=unreal.FBXImportType.FBXIT_STATIC_MESH

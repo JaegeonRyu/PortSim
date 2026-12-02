@@ -5,6 +5,7 @@ Separate portal, two boom reaches and trolley fit the existing simulation datums
 import bpy,bmesh,math,sys
 from pathlib import Path
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from equipment_atlas import atlas,decal,prepare_uvs
 OUT=Path(__file__).resolve().parents[1]/'Content/PortSim/Assets/SourceFiles/DGTSTS'
@@ -40,6 +41,17 @@ def export(name):
     bpy.context.scene.cursor.location=(0,0,0);bpy.ops.object.origin_set(type='ORIGIN_CURSOR');bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
     bm=bmesh.new();bm.from_mesh(o.data);bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces));bm.to_mesh(o.data);bm.free()
     o.data.calc_loop_triangles();print('STS_SOURCE_COUNT',name,len(o.data.vertices),len(o.data.loop_triangles))
+    if name=='SM_DGT_STS_Portal':
+        # The transfer-height opening must remain clear through BOTH rail planes.
+        # These rays would hit the former transverse bars at X=0 / X=3048.
+        bm=bmesh.new();bm.from_mesh(o.data);tree=BVHTree.FromBMesh(bm)
+        count=0
+        for z in (2050,2150,2250,2350,2450):
+            for y in (-700,-685.8,-560,-300,0,300,560,685.8,700):
+                hit=tree.ray_cast(Vector((-1.25,y/100,z/100)),Vector((1,0,0)),33.)
+                assert hit[0] is None, f'Portal blocks transfer corridor at Y={y}, Z={z}: {hit[0]}'
+                count+=1
+        bm.free();print('PORTSIM_STS_TRANSFER_CLEARANCE_PASS',count,'rays')
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT/(name+'.blend')))
     bpy.ops.export_scene.fbx(filepath=str(OUT/(name+'.fbx')),use_selection=True,object_types={'MESH'},bake_anim=False,axis_forward='-Y',axis_up='Z',mesh_smooth_type='FACE')
     bpy.ops.object.delete(use_global=False)
@@ -53,14 +65,17 @@ for x in (0,3048):
             for edge in (-1,1):wheel((x+edge*105,side*1000+off,65))
         box('Safety bumper',(x,side*1330,90),(180,90,75),yellow)
         beam('Portal leg',(x,side*1000,250),(x,side*730,4350),220,210)
-    beam('Lower cross tie',(x,-880,2250),(x,880,2250),180,180)
     beam('Upper cross tie',(x,-730,4310),(x,730,4310),180,210)
 for side in (-1,1):
     y=side*730
     box('Main girder',(1524,y,4400),(3048,150,230))
     box('Girder walkway',(1524,y+side*130,4520),(3240,105,12),silver)
     rail((-100,y+side*180,0),(3148,y+side*180,0),4525)
-    beam('Portal diagonal',(0,side*970,500),(3048,side*770,3000),55,55)
+    # Longitudinal side sill under the diagonal, rather than a transverse bar
+    # across the hoist opening. Match the leg spread at the sill elevation.
+    sill_y=side*(1000-(2250-250)*270/4100)
+    beam('Side frame horizontal sill',(0,sill_y,2250),(3048,sill_y,2250),180,180)
+    beam('Portal diagonal',(0,sill_y,2340),(3048,side*730,4310),55,55)
     # DGT's tall upper truss/tower silhouette, kept outside the moving load path.
     beam('Waterside tower',(0,y,4400),(0,y,7350),155,155)
     beam('Landward A frame',(3048,y,4400),(1900,y,7350),145,145)
@@ -76,17 +91,9 @@ box('Machinery house',(1650,0,6700),(1400,1150,430))
 box('Machinery roof',(1650,0,6930),(1500,1250,35),silver)
 beam('Tower cross tie',(0,-730,7330),(0,730,7330),100,100)
 beam('Upper frame cross tie',(1900,-730,7330),(1900,730,7330),100,100)
-# Access silhouette: four switchback flights, then a vertical service ladder.
-for i in range(4):
-    z=280+i*1000;a=-730 if i%2==0 else 730;b=-a
-    for x in (3190,3330):beam('Stair stringer',(x,a,z),(x,b,z+1000),12,16)
-    for j in range(12):
-        t=(j+1)/12;box('Stair tread',(3260,a+(b-a)*t,z+1000*t),(140,95,10),silver)
-    box('Stair landing',(3260,b,z+1000),(210,190,15),silver)
-    beam('Stair handrail',(3340,a,z+100),(3340,b,z+1100),5,5,silver)
-for y in (-60,60):beam('Tower ladder',(-105,y,4500),(-105,y,7330),6,6,silver)
-for z in range(4500,7330,110):beam('Ladder rung',(-110,-60,z),(-110,60,z),4,4,silver)
+# No access stairs, landings or service ladder in the travelling hoist area.
 export('SM_DGT_STS_Portal')
+if '--portal-only' in sys.argv:sys.exit(0)
 
 for side in (-1,1):
     y=side*730
