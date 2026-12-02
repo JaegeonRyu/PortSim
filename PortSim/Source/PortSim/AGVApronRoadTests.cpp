@@ -161,6 +161,18 @@ bool FApronManifestRoutesTest::RunTest(const FString& Parameters)
                 Failed->GetActorLocation().Equals(FVector(8169.389,-17596.286,0),.1f));
         }
     }
+    auto& Retrying=Site->Jobs[0];
+    const FVector Goal=Site->Yard[0].Handover;
+    const FVector Before=Vehicle->GetActorLocation();
+    Retrying.Waypoint=Retrying.Route.Num();
+    TestFalse(TEXT("Invalid endpoint cannot complete its transfer"),Site->Drive(0,.05f));
+    TestTrue(TEXT("Invalid endpoint isolates only the affected vehicle"),
+        Site->Fault.IsEmpty() && Site->IncidentRouteWaiting.Contains(0) && Vehicle->GetActorLocation().Equals(Before,.01f));
+    Site->IncidentClock+=5.1;
+    Site->Drive(0,.05f);
+    TestTrue(TEXT("The original yard goal can be replanned through existing roads"),
+        !Site->IncidentRouteWaiting.Contains(0) && !Retrying.Route.IsEmpty() &&
+        Retrying.Route.Last().Equals(Goal,.1f) && Failed->bDriveFault);
     World->DestroyWorld(false);
     return true;
 }

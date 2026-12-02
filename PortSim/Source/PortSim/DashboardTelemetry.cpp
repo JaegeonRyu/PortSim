@@ -122,7 +122,7 @@ TSharedRef<FJsonObject> APortWorkingCrane::DashboardState() const
     O->SetStringField(TEXT("state"),!Fault.IsEmpty()?TEXT("fault"):(bFaultEvacuating?TEXT("working"):(bPaused?TEXT("paused"):(bJobActive?TEXT("working"):TEXT("idle")))));
     O->SetStringField(TEXT("fault"),Fault);
     if(FaultType==EPortCraneFault::EquipmentUnavailable)O->SetStringField(TEXT("fault"),TEXT("장비 자체 오류 · 제어기 정지 · 화물·위치 유지"));
-    O->SetStringField(TEXT("fault_scope"),Fault.IsEmpty()?TEXT(""):IsEquipmentUnavailable()?TEXT("equipment"):TEXT("terminal"));
+    O->SetStringField(TEXT("fault_scope"),Fault.IsEmpty()?TEXT(""):IsEquipmentUnavailable()?TEXT("equipment"):TEXT("local_safety"));
     O->SetStringField(TEXT("recovery_status"),RecoveryStatus);
     O->SetBoolField(TEXT("sensor_failure"),bSensorFault);
     O->SetStringField(TEXT("incident_sensor_phase"),bSensorFault?(bAutoSensorRecovery?SensorRepairPhase:TEXT("failed")):TEXT("healthy"));
@@ -907,8 +907,10 @@ TUniquePtr<FJsonObject> APortSiteLogistics::CaptureDashboard(bool Paused)
             O->SetBoolField(TEXT("incident_road_hold"),V->bIncidentRoadHold);
             const bool Incident=V->bDriveFault||V->bIncidentSensorFault||V->bIncidentDestinationMismatch||!V->IncidentFaults.IsEmpty()||V->bIncidentNeedsPositionFix;
             O->SetStringField(TEXT("fault"),V->bDriveFault?TEXT("장비 자체 오류 · 구동 정지 · 수리 대기"):V->bIncidentSensorFault?(V->IncidentSensorPhase==TEXT("rebooting")?TEXT("센서 재부팅 중"):TEXT("센서 오류 · 재부팅 요청 대기")):V->bIncidentDestinationMismatch?TEXT("오배송 지시 · 목적지 확인·수정 필요"):TEXT(""));
-            O->SetStringField(TEXT("fault_scope"),Incident?TEXT("equipment"):TEXT(""));
-            if(Incident) O->SetStringField(TEXT("state"),TEXT("fault"));
+            const FString LocalHold=Jobs.IsValidIndex(Lane)?Jobs[Lane].LocalHold:FString();
+            if(!Incident && !LocalHold.IsEmpty()) O->SetStringField(TEXT("fault"),LocalHold);
+            O->SetStringField(TEXT("fault_scope"),Incident?TEXT("equipment"):LocalHold.IsEmpty()?TEXT(""):TEXT("local_transfer"));
+            if(Incident || !LocalHold.IsEmpty()) O->SetStringField(TEXT("state"),TEXT("fault"));
             if(V->Emergency.Active)O->SetStringField(TEXT("state"),V->Emergency.Finished?TEXT("emergency_hold"):
                 V->Emergency.BrakeCommand?TEXT("emergency_braking"):TEXT("emergency_detection"));
         }

@@ -142,7 +142,7 @@ void APortSiteLogistics::AdvanceIncidentMeasurement(float Dt,bool Paused)
         if(!Halt)for(const auto& A:Equipment)if(A.Get()!=K&&IsValid(A->CargoActor.Get())&&
             S.AffectedCargo.Contains(A->CargoActor->GetName())&&A->Fault.IsEmpty()&&A->Observation.DriveVelocity.Size()>1)
         {Resumed=true;S.AffectedActors.Add(A->GetName());}
-        if(!S.Cargo.IsValid()&&!S.AffectedCargo.IsEmpty())
+        if(!S.Cargo.IsValid()&&!S.VerifyArrival&&!S.AffectedCargo.IsEmpty())
         {
             int32 Finished=0;double Last=0;
             for(const auto& C:Manifest)if(C.Actor.IsValid()&&S.AffectedCargo.Contains(C.Actor->GetName()))

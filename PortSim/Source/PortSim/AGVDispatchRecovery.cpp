@@ -7,12 +7,23 @@
 #include "AGVReference.h"
 #include "TerminalLayout.h"
 
-bool APortSiteLogistics::ParkingDepartureAvailable(int32 Vehicle) const
+bool APortSiteLogistics::ParkingDepartureAvailable(int32 Vehicle)
 {
     if(!bDepotParking || LaneCount!=9) return true;
     const auto* V=Vehicles[Vehicle].Get();const FVector From=V->GetActorLocation();
     if(!From.Equals(FleetPark(Vehicle),AGVReference::DockingAccuracyCm+1.f)) return true;
     const FVector Exit(From.X,TerminalLayout::AGVStandbyExitY(Vehicle),0),Extent(380,730,250);
+    if(HasIncidentRoadClosure())
+    {
+        // The directed depot layout has one outbound spine. An open bay
+        // throat alone does not make a vehicle able to reach the terminal.
+        const FVector Turn(TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX),Exit.Y,0);
+        const FVector Access(Turn.X,TerminalLayout::AGVDepotAccessY,0);
+        const FVector QuaySpine(TerminalLayout::SiteCmX(14000.f),Access.Y,0);
+        if(IncidentRoadBlocked(From,Exit) || IncidentRoadBlocked(Exit,Turn) ||
+            IncidentRoadBlocked(Turn,Access) || IncidentRoadBlocked(Access,QuaySpine) ||
+            IncidentRoadBlocked(QuaySpine,FVector(QuaySpine.X,TerminalLayout::AGVNorthInboundY,0))) return false;
+    }
     FBox Gate(From-Extent,From+Extent);Gate+=Exit-Extent;Gate+=Exit+Extent;
     TArray<int32> Candidates;
     if(bTrafficIndexReady) Candidates=ReservationIndex.Query({Gate}).Array();

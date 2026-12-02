@@ -82,6 +82,10 @@ struct FSiteTransfer
     bool bYardAdvanceBooking=false; // next service only; cannot enter the road to the RMG
     double TrafficWaitSeconds=0, YardWaitSeconds=0, LastRerouteAt=-10;
     double DispatchRetryAfter=0;
+    FString LocalHold;
+    double LocalRetryAt=0, NextJobTimeout=12000.;
+    double RoadProgressAt=0, RoadBestDistance=0;
+    int32 RoadProgressWaypoint=INDEX_NONE;
     int32 Reroutes=0;
     int32 ReturnSTS=INDEX_NONE, ReturnCargo=INDEX_NONE;
     int32 YardEntryWaypoint=INDEX_NONE;
@@ -230,6 +234,8 @@ private:
     void ReleaseFutureRoadClaims(int32 VehicleID);
     void ReassignIncidentPickup(int32 Lane);
     bool StartRoadRoute(int32 Lane);
+    void HoldTransfer(int32 Lane,const FString& Reason,bool Replan=false);
+    void QueueRoadRecovery(int32 Lane);
     bool ApplyDashboardAction(const FJsonObject& Command,FString& Error);
     bool NeedsSTSPickupRebind(int32 Vehicle) const;
     friend class FLoadedTrafficRecoveryTest;
@@ -410,7 +416,7 @@ private:
     void ScheduleFleet();
     bool CanRedirectEmptyReturn(int32 Vehicle) const;
     int32 NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds=nullptr,int32 QueuePosition=0);
-    bool ParkingDepartureAvailable(int32 Vehicle) const;
+    bool ParkingDepartureAvailable(int32 Vehicle);
     bool CanReleaseParkedStandby(int32 Vehicle) const;
     void ReleaseUnenteredParkingMission(int32 Vehicle);
     void ReassignBlockedParkingVehicles();
@@ -439,7 +445,7 @@ private:
     bool PlanYardDestinations();
     bool PlanLegacyYardDestinations();
     void PrepareRoute(int32 Lane,bool Return);
-    bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture=false,double MaxTravelCost=MAX_dbl,double* PreviewDistanceCm=nullptr);
+    bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture=false,double MaxTravelCost=MAX_dbl,double* PreviewDistanceCm=nullptr,bool UseApronBypass=false);
     bool PlanRoadRoute(int32 Lane,bool Congested,bool RequireClearDeparture,double* PreviewDistanceCm);
     TArray<FBox> BuildRoadCorridor(const APortAGVActor& Vehicle,FVector Target,
         const TArray<FVector>* Route,int32 Waypoint,int32 RouteEnd,bool LegacyYardEntry) const;

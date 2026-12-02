@@ -157,6 +157,33 @@ bool FBlockedPickupDispatchTest::RunTest(const FString& Parameters)
         Site->DeferredYardLeases[0].Vehicle==1&&!Site->Jobs[1].Route.IsEmpty());
     TestTrue(TEXT("No teleport or duplicate cargo during incident reassignment"),
         Old->GetActorTransform().Equals(OldPose)&&Cargo->GetActorTransform().Equals(CargoPose)&&Site->Manifest.Num()==1);
+
+    Site->SetAGVIncidentDriveFailure(0,false,0.,0.);
+    Site->RefreshAGVIncidentControl();
+    Replacement->ResetVehicle(FVector(TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX),
+        (TerminalLayout::AGVDepotAccessY+TerminalLayout::AGVStandbyExitY(0))*.5,0));
+    Site->SetAGVIncidentDriveFailure(1,true,1.5,1800.);
+    TestFalse(TEXT("A clear bay cannot dispatch through a blocked outbound spine"),Site->ParkingDepartureAvailable(0));
+    Site->RefreshAGVIncidentControl();
+    TestTrue(TEXT("Without a reachable carrier the original pickup stays pending"),
+        Site->STSOwners[0]==1 && Crane->GetHandoverVehicle()==Replacement && Site->Jobs[0].Stage==0);
+
+    Departing->SetDriveFailure(false);
+    Departing->ResetVehicle(Site->QueueQuay(0));
+    Site->Jobs[2]=FSiteTransfer();
+    Site->Jobs[2].Stage=8;
+    Site->Jobs[2].STS=0;
+    Site->NextVehicles[0]=2;
+    Site->IncidentClock+=5.;
+    Site->RefreshAGVIncidentControl();
+    TestTrue(TEXT("A standby already at the quay picks up the existing transfer during the depot closure"),
+        Site->STSOwners[0]==2 && Crane->GetHandoverVehicle()==Departing &&
+        Site->Jobs[2].Actor.Get()==Cargo && Site->Jobs[2].TripID==77 && Site->NextVehicles[0]==INDEX_NONE);
+    TestTrue(TEXT("The standby receives a route to the existing handover on the quay side of the closure"),
+        !Site->Jobs[2].Route.IsEmpty() && Site->Jobs[2].Route.Last().Equals(Site->TransferQuay(Site->Jobs[2]),.1f) &&
+        !Site->Jobs[2].Route.ContainsByPredicate([](const FVector& P){return P.Y>=36000.f;}));
+    TestTrue(TEXT("Reassignment preserves cargo pose and the active road closure"),
+        Cargo->GetActorTransform().Equals(CargoPose) && Site->HasIncidentRoadClosure() && Replacement->bDriveFault);
     World->DestroyWorld(false);return true;
 }
 #endif

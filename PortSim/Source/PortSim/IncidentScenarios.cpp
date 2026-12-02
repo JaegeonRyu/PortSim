@@ -2,6 +2,7 @@
 #include "PortSiteLogistics.h"
 #include "PortWorkingCrane.h"
 #include "PortAGVActor.h"
+#include "AGVReference.h"
 #include "PortContainerActor.h"
 #include "QuayCrane.h"
 #include "Dom/JsonObject.h"
@@ -219,9 +220,8 @@ void APortSiteLogistics::AdvanceIncidentScenarios(float Dt)
         APortAGVActor* V=nullptr;APortWorkingCrane* K=nullptr;
         for(const auto& A:Vehicles)if(A->GetName()==ID)V=A;
         for(const auto& A:Equipment)if(A->GetName()==ID)K=A;
-        if((S.State==TEXT("pending")&&IncidentClock-R.StartedAt>S.Delay+S.Timeout)||
-            (S.State==TEXT("awaiting_completion")&&IncidentClock-S.RecoveredAt>S.Timeout))
-        {S.State=TEXT("timeout");S.Message=TEXT("발생 조건 또는 복구 후 작업 완료 확인 시간 초과");continue;}
+        if(S.State==TEXT("pending")&&IncidentClock-R.StartedAt>S.Delay+S.Timeout)
+        {S.State=TEXT("timeout");S.Message=TEXT("설정한 오류 발생 조건을 시간 내 충족하지 못함");continue;}
         if(S.State==TEXT("pending"))
         {
             if(IncidentClock-R.StartedAt<S.Delay)continue;
@@ -249,9 +249,17 @@ void APortSiteLogistics::AdvanceIncidentScenarios(float Dt)
                 if(!S.Cargo.IsValid() && (J.Stage==7 || J.Stage==8) && PreparedCargo.IsValidIndex(J.STS) &&
                     Manifest.IsValidIndex(PreparedCargo[J.STS]))
                     S.Cargo=Manifest[PreparedCargo[J.STS]].Actor;
+                if(!S.Cargo.IsValid() && J.Stage==5 && Manifest.IsValidIndex(J.ReturnCargo))
+                    S.Cargo=Manifest[J.ReturnCargo].Actor;
+                const bool HasDockCommand=V->Sensors.bDockingNode && V->Sensors.FMSNodeIndex>=0 &&
+                    V->Sensors.FMSNodeIndex<V->Sensors.FMSNodeCount;
+                if(!S.Cargo.IsValid() && (!J.Route.IsEmpty() || J.Stage==0 || HasDockCommand))
+                {
+                    S.VerifyArrival=true; S.ArrivalStage=J.Stage; S.ArrivalTrip=J.TripID;
+                    S.ArrivalGoal=!J.Route.IsEmpty()?J.Route.Last():
+                        J.Stage==0?FleetPark(Vehicles.IndexOfByKey(V)):V->Sensors.FMSNextNode;
+                }
             }
-            S.ExpectShip=S.Cargo.IsValid()&&S.Cargo->LocationOwner==ECargoOwner::Yard;
-            if(V&&Jobs[Vehicles.IndexOfByKey(V)].ExportIndex!=INDEX_NONE)S.ExpectShip=true;
             FJsonObject Command=*S.Command;
             // Isolation may reassign work inside ApplyDashboardCommand itself.
             // Register provenance before it runs, and discard it on rejection.
@@ -308,10 +316,46 @@ void APortSiteLogistics::AdvanceIncidentScenarios(float Dt)
             if(S.RecoveredAt<0)S.RecoveredAt=IncidentClock;
             if(!S.Observed){S.State=TEXT("not_exercised");S.Message=TEXT("복구됐지만 실제 오류 대응을 관측하지 못함 · 검증 미통과");continue;}
             S.State=TEXT("awaiting_completion");S.Message=TEXT("오류 해제 · 실제 후속 작업 완료 대기");
-            const bool DeliveredCargo=S.Cargo.IsValid()&&S.Cargo->LocationOwner==(S.ExpectShip?ECargoOwner::Ship:ECargoOwner::Yard)&&!S.Cargo->GetBody()->IsSimulatingPhysics();
-            const bool Completed=V?V->CompletedJobs>S.CompletedBefore:K?K->CompletedJobs>S.CompletedBefore:false;
-            if((S.Cargo.IsValid()?DeliveredCargo:Completed)&&IncidentClock>S.RecoveredAt+.1)
-            {S.State=TEXT("verified");S.Message=TEXT("오류 대응·복구 및 실제 작업 완료 확인");}
+            bool Completed=false;
+            if(S.Cargo.IsValid())
+            {
+                Completed=Manifest.ContainsByPredicate([&](const auto& C){return C.Actor==S.Cargo && C.State==2;}) ||
+                    ExportCargo.ContainsByPredicate([&](const auto& C){return C.Actor==S.Cargo && C.State==2;});
+            }
+            else if(V&&S.VerifyArrival)
+            {
+                const auto& Job=Jobs[Vehicles.IndexOfByKey(V)];
+                if(Job.Stage==S.ArrivalStage && Job.TripID==S.ArrivalTrip && !Job.Route.IsEmpty())
+                    S.ArrivalGoal=Job.Route.Last();
+                const bool AtGoal=V->Speed<=.1f && V->GetActorLocation().Equals(S.ArrivalGoal,AGVReference::DockingAccuracyCm);
+                if(AtGoal && V->Sensors.bFMSConnected && !V->Sensors.bTransponderLocked)
+                    V->ReacquirePositionAtNode(S.ArrivalGoal);
+                Completed=AtGoal && V->Sensors.bFMSConnected && V->Sensors.bTransponderLocked;
+            }
+            else if(K) Completed=K->CompletedJobs>S.CompletedBefore;
+            if(Completed)
+            {
+                S.State=TEXT("verified");S.Message=S.VerifyArrival?TEXT("오류 복구 및 당시 이동 목적지 도착 확인"):
+                    TEXT("오류 대응·복구 및 실제 작업 완료 확인");
+            }
+            else if(IncidentClock-S.RecoveredAt>S.Timeout)
+            {
+                if(!S.VerificationRetried)
+                {
+                    S.VerificationRetried=true;
+                    if(V&&S.VerifyArrival)
+                    {
+                        const int32 Lane=Vehicles.IndexOfByKey(V);
+                        const auto& Job=Jobs[Lane];
+                        if(Job.Stage==S.ArrivalStage && Job.TripID==S.ArrivalTrip && Job.Route.IsValidIndex(Job.Waypoint) &&
+                            V->Speed<=.1f && !IncidentRouteWaiting.Contains(Lane))
+                            HoldTransfer(Lane,TEXT("Incident destination verification retry"),true);
+                    }
+                }
+                if(IncidentClock-S.RecoveredAt>2.*S.Timeout)
+                {S.State=TEXT("timeout");S.Message=TEXT("복구 확인 · 당시 작업의 완료를 재검증 시간 내 확인하지 못함");}
+                else S.Message=TEXT("복구 확인 · 당시 작업의 완료를 다시 확인 중");
+            }
         }
         else if(S.Observed)S.Message=S.State==TEXT("recovering")?TEXT("복구 요청 접수 · 재부팅·재인식·실제 복구 확인 중"):TEXT("실제 오류 대응 확인 · 복구 대기");
     }

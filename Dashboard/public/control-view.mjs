@@ -34,7 +34,7 @@ export function impactModel(state,focus){
  });
  const related=new Set(activeEvents.map(e=>e.to_actor)),cargos=new Set(activeEvents.map(e=>e.cargo)),failed=new Set();
  for(const a of actors)if(a.incident_pickup_failure||a.incident_placement_failure||a.incident_faults?.length||a.incident_needs_position_fix)related.add(a.id);
- for(const a of actors)if(a.fault_scope==='equipment'){related.add(a.id);failed.add(a.id);}
+ for(const a of actors)if(['equipment','local_safety','local_transfer'].includes(a.fault_scope)){related.add(a.id);failed.add(a.id);}
  for(const a of actors)if(a.fault_evacuating||a.incident_road_waiting||a.incident_detour_active)related.add(a.id);
  for(const a of actors)if(a.type==='agv'&&(failed.has(a.sts)||failed.has(a.rmg)||cargos.has(a.cargo_actor)||
   cargos.has(a.cargo)||a.cargo_items?.some(c=>cargos.has(c.id))||a.equipment_waiting||a.recovery_route_pending))related.add(a.id);
