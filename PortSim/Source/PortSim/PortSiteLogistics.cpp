@@ -4444,7 +4444,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
         const int32 Prepared=PreparedCargo[STS];
         if(AssignedVehicle==INDEX_NONE && PreparedStarted[STS] && Manifest.IsValidIndex(Prepared) &&
             Manifest[Prepared].State==1 && Manifest[Prepared].Actor.Get()==Crane->CargoActor &&
-            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=4) continue;
+            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=5) continue;
         if(!Jobs.IsValidIndex(AssignedVehicle) || Jobs[AssignedVehicle].Slot==INDEX_NONE ||
             (Jobs[AssignedVehicle].Actor.Get()!=Crane->CargoActor &&
                 (!Manifest.IsValidIndex(Jobs[AssignedVehicle].ExtraCargo) || Manifest[Jobs[AssignedVehicle].ExtraCargo].Actor.Get()!=Crane->CargoActor)))
