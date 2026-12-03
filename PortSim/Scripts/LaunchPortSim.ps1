@@ -11,5 +11,11 @@ if($CheckOnly) { Write-Output "UE 5.6 launcher ready: $editor"; Write-Output "Pr
 $dashboardOptions=@{Background=$true; NoBrowser=$NoBrowser}
 if($PSBoundParameters.ContainsKey('Port')) { $dashboardOptions.Port=$Port }
 & (Join-Path $PSScriptRoot 'LaunchDashboard.ps1') @dashboardOptions
-# Launch the explicitly selected installation, without the version selector.
-Start-Process -FilePath $editor -ArgumentList @("`"$project`"") | Out-Null
+# Keep PortSim's generated data separate from the common Zen cache.
+$previousCachePath=${env:UE-LocalDataCachePath}
+try {
+    ${env:UE-LocalDataCachePath}=Join-Path $root 'Saved\PlayRecoveryDDC'
+    Start-Process -FilePath $editor -ArgumentList @("`"$project`"", '-DDC=InstalledNoZenLocalFallback') | Out-Null
+} finally {
+    ${env:UE-LocalDataCachePath}=$previousCachePath
+}
