@@ -250,6 +250,9 @@ private:
     friend class FInlandRoadTrafficTest;
     friend class FTrafficJunctionTest;
     friend class FAGVLeaseBoundaryTest;
+    friend class FAGVRoadRecoveryTest;
+    bool RoadProgressStalled(int32 Lane,FVector Target);
+    bool ValidateRoadRecoveryWait(int32 Lane,FString& Error) const;
     friend class FEquipmentRecoveryTest;
     friend class FLoadedAGVRecoveryTest;
     // Locked pending recovery workflow redesign.

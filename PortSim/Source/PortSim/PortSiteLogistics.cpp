@@ -3185,21 +3185,15 @@ bool APortSiteLogistics::Drive(int32 Lane,float Dt)
     // bay while the current handover is occupied; activation below creates a
     // separate final approach only after the STS becomes available.
     const FVector Target=Job.Route[Job.Waypoint];
-    const double Distance=FVector::Dist2D(Vehicle->GetActorLocation(),Target);
-    if(Job.RoadProgressWaypoint!=Job.Waypoint || Distance+25.<Job.RoadBestDistance)
-    {
-        Job.RoadProgressWaypoint=Job.Waypoint;
-        Job.RoadBestDistance=Distance;
-        Job.RoadProgressAt=TrafficClock;
-    }
-    else if(LaneCount==9 && TrafficClock-Job.RoadProgressAt>=120. &&
-        !RoadBlockers.Contains(ID) && !Vehicle->Sensors.bControlledStop && !Vehicle->IncidentNavigationStop())
+    const bool Arrived=MoveVehicle(Vehicle,Target,Dt);
+    if(IncidentRouteWaiting.Contains(Lane)) return false;
+    // Admission and LiDAR must publish this step's hold state before the
+    // watchdog decides whether the vehicle was actually commanded to move.
+    if(!Arrived && RoadProgressStalled(Lane,Target))
     {
         HoldTransfer(Lane,TEXT("AGV made no progress through its road waypoint"),true);
         return false;
     }
-    const bool Arrived=MoveVehicle(Vehicle,Target,Dt);
-    if(IncidentRouteWaiting.Contains(Lane)) return false;
     ReleaseYardApproachIfClear(Lane);
     if (!Arrived)
     {
@@ -4264,6 +4258,8 @@ bool APortSiteLogistics::Validate(FString& Error) const
             { Error=TEXT("Two AGVs reserved the same charger"); return false; }
             OccupiedChargers.Add(Job.ChargingBay);
         }
+        const bool RecoveringRoad=IncidentRouteWaiting.Contains(Lane);
+        if(RecoveringRoad && !ValidateRoadRecoveryWait(Lane,Error)) return false;
         if (!Job.Stage) continue;
         if(IsLoadedRecoveryVehicle(Lane))
         {
@@ -4308,7 +4304,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
                 PreparedCargo[Job.STS]==INDEX_NONE || Job.Actor.IsValid() || Job.Cargo!=INDEX_NONE)
             { Error=TEXT("Invalid queued AGV reservation"); return false; }
             const FVector Queue=QueueQuay(Job.STS);
-            if(Job.Route.IsEmpty() || !Job.Route.Last().Equals(Queue,.1f) ||
+            if((!RecoveringRoad && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(Queue,.1f))) ||
                 (Job.Stage==8 && (!Vehicles[Lane]->GetActorLocation().Equals(Queue,
                     AGVReference::DockingAccuracyCm) || Vehicles[Lane]->Speed>.1f)))
             { Error=TEXT("Queued AGV is not routed/stopped at its STS waiting bay"); return false; }
@@ -4320,13 +4316,13 @@ bool APortSiteLogistics::Validate(FString& Error) const
         }
         if(Job.ReturnSTS!=INDEX_NONE &&
             (Job.Stage!=5 || NextVehicles[Job.ReturnSTS]!=Lane || PreparedCargo[Job.ReturnSTS]!=Job.ReturnCargo ||
-                Job.Actor.IsValid() || Job.Route.IsEmpty() || !Job.Route.Last().Equals(QueueQuay(Job.ReturnSTS),.1f)))
+                Job.Actor.IsValid() || (!RecoveringRoad && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(QueueQuay(Job.ReturnSTS),.1f)))))
         { Error=TEXT("Invalid direct STS return assignment"); return false; }
         if (JobCargo.Contains(Job.Cargo)) { Error=TEXT("Duplicate job cargo"); return false; }
         JobCargo.Add(Job.Cargo);
         if (!Manifest.IsValidIndex(Job.Cargo)) { Error=TEXT("Missing job manifest entry"); return false; }
         const FVector Handover=TransferQuay(Job);
-        if (Job.Stage==6 && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(Handover,.1f)))
+        if (Job.Stage==6 && !RecoveringRoad && (Job.Route.IsEmpty() || !Job.Route.Last().Equals(Handover,.1f)))
         { Error=TEXT("AGV approach does not end at the cargo-specific handover"); return false; }
         if ((Job.Stage==1 || Job.Stage==2 || Job.Stage==10) &&
             (!Vehicles[Lane]->GetActorLocation().Equals(Handover,AGVReference::DockingAccuracyCm) || Vehicles[Lane]->Speed>.1f))
