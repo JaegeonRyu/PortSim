@@ -183,7 +183,13 @@ void APortContainerActor::ApplySecuredMotionFraction(double Fraction)
         FQuat::Slerp(PreviousSecuredTransform.GetRotation(),CurrentSecuredTransform.GetRotation(),Alpha).GetNormalized();
     CachedMotionAlpha=Alpha; CachedMotionPosition=Position; CachedMotionVelocity=Velocity; CachedMotionRotation=Rotation;
     if(!GetActorLocation().Equals(Position,0.) || !GetActorQuat().Equals(Rotation,0.))
+    {
+        // A sensor may sample an earlier fraction after the final ship pose
+        // was committed as static. Promote at the actual movement boundary,
+        // not only when the next vessel frame is queued.
+        if(Body->Mobility!=EComponentMobility::Movable) Body->SetMobility(EComponentMobility::Movable);
         SetActorLocationAndRotation(Position,Rotation,false,nullptr,ETeleportType::TeleportPhysics);
+    }
     KinematicVelocityCentimetersPerSecond=Velocity;
     KinematicAccelerationCentimetersPerSecondSquared=FMath::Lerp(PreviousSecuredAcceleration,CurrentSecuredAcceleration,Alpha);
     KinematicJerkCentimetersPerSecondCubed=FMath::Lerp(PreviousSecuredJerk,CurrentSecuredJerk,Alpha);
