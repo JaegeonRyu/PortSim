@@ -5,6 +5,35 @@
 #include "TerminalReplay.h"
 #include "Components/StaticMeshComponent.h"
 
+bool APortSiteLogistics::ValidateSecuredShipCargo(const FSiteShipCargo& Cargo,FString& Error) const
+{
+    const auto* Actor=Cargo.Actor.Get();
+    if(!Actor) { Error=TEXT("Missing secured ship cargo"); return false; }
+    // Untouched boxes intentionally retain an older collider pose. Sensors
+    // synchronize them on demand. Check each collider at its commanded sample,
+    // retaining the existing tight tolerances and detecting uncommanded drift.
+    const FTransform Reference=Actor->SecuredPhysicalReference(Cargo.Transform);
+    const double PositionError=FVector::Distance(Actor->GetActorLocation(),Reference.GetLocation());
+    const double RotationError=FQuat::ErrorAutoNormalize(Actor->GetActorQuat(),Reference.GetRotation());
+    if(Actor->LocationOwner==ECargoOwner::Ship && !Actor->GetAttachParentActor() &&
+        !Actor->GetBody()->IsSimulatingPhysics() && Actor->GetActorLocation().Equals(Reference.GetLocation(),.5f) &&
+        RotationError<=.0001f) return true;
+    Error=FString::Printf(TEXT("Secured ship cargo %d mismatch: owner=%d attached=%d physics=%d position_error_cm=%.4f rotation_error=%.6f"),
+        Cargo.ID,int32(Actor->LocationOwner),Actor->GetAttachParentActor()!=nullptr,Actor->GetBody()->IsSimulatingPhysics(),PositionError,RotationError);
+    return false;
+}
+
+bool APortSiteLogistics::HasPreparedSTSAdmission(int32 STS) const
+{
+    if(!PreparedCargo.IsValidIndex(STS) || !PreparedStarted.IsValidIndex(STS) || !PreparedStarted[STS] ||
+        !Equipment.IsValidIndex(YardCraneCount+STS)) return false;
+    const int32 Prepared=PreparedCargo[STS];
+    const auto* Crane=Equipment[YardCraneCount+STS].Get();
+    return IsValid(Crane) && Crane->IsBusy() && Manifest.IsValidIndex(Prepared) &&
+        Manifest[Prepared].State==1 && Manifest[Prepared].Actor.Get()==Crane->CargoActor &&
+        Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=5;
+}
+
 void APortSiteLogistics::RemoveCargoActivity(APortContainerActor* Cargo)
 {
     InvalidateShipRemaining();

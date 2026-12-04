@@ -244,9 +244,17 @@ private:
     friend class FShipArrivalPlacementTest;
     friend class FNoEventCollisionTest;
     friend class FActiveCargoPresentationTest;
+    friend class FValidationRulesTest;
+    bool ValidateSecuredShipCargo(const FSiteShipCargo& Cargo,FString& Error) const;
+    bool HasPreparedSTSAdmission(int32 STS) const;
     friend class FInlandRoadTrafficTest;
     friend class FTrafficJunctionTest;
     friend class FAGVLeaseBoundaryTest;
+    friend class FAGVRoadRecoveryTest;
+    friend class FAGVCongestionAdmissionTest;
+    bool CanPrestageThroughDepot(int32 Vehicle,int32 STS=INDEX_NONE) const;
+    bool RoadProgressStalled(int32 Lane,FVector Target);
+    bool ValidateRoadRecoveryWait(int32 Lane,FString& Error) const;
     friend class FEquipmentRecoveryTest;
     friend class FLoadedAGVRecoveryTest;
     // Locked pending recovery workflow redesign.

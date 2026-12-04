@@ -7,6 +7,32 @@
 #include "AGVReference.h"
 #include "TerminalLayout.h"
 
+bool APortSiteLogistics::CanPrestageThroughDepot(int32 Vehicle,int32 STS) const
+{
+    if(!bDepotParking || LaneCount!=9 || !Vehicles.IsValidIndex(Vehicle)) return true;
+    auto InDepot=[&](const APortAGVActor* V)
+    {
+        const FVector P=V->GetActorLocation();
+        return P.Y>=TerminalLayout::AGVDepotAccessY-AGVReference::PhysicalHalfLengthCm &&
+            P.X<=TerminalLayout::SiteCmX(TerminalLayout::AGVDepotOutboundX)+AGVReference::PhysicalHalfLengthCm;
+    };
+    // Nearby empty returns can still feed a waiting STS without visiting the
+    // depot. Hold optional depot departures while active pickups clear its
+    // shared exit, rather than filling the aisle ahead of productive work.
+    if(!InDepot(Vehicles[Vehicle])) return true;
+    for(int32 I=0;I<Jobs.Num();++I)
+    {
+        if(I==Vehicle || !Vehicles.IsValidIndex(I)) continue;
+        const auto& J=Jobs[I];
+        // One optional depot approach per berth in transit. Adjacent STSs keep
+        // their own physical waiting bays and nearby returns remain eligible.
+        if(STS>=0 && J.STS>=0 && J.STS/3==STS/3 && J.Stage==7) return false;
+        const bool Pickup=J.Stage==6 || (J.Stage==5 && J.ReturnSTS!=INDEX_NONE);
+        if(Pickup && InDepot(Vehicles[I])) return false;
+    }
+    return true;
+}
+
 bool APortSiteLogistics::ParkingDepartureAvailable(int32 Vehicle)
 {
     if(!bDepotParking || LaneCount!=9) return true;

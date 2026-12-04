@@ -174,6 +174,42 @@ void APortSiteLogistics::QueueRoadRecovery(int32 Lane)
     ReleaseFutureRoadClaims(Vehicle->VehicleID);
 }
 
+bool APortSiteLogistics::RoadProgressStalled(int32 Lane,FVector Target)
+{
+    auto& Job=Jobs[Lane]; const auto* Vehicle=Vehicles[Lane].Get();
+    const double Distance=FVector::Dist2D(Vehicle->GetActorLocation(),Target);
+    const bool Held=RoadBlockers.Contains(Vehicle->VehicleID) || Vehicle->Sensors.bFMSHold ||
+        Vehicle->Sensors.bControlledStop || Vehicle->IncidentNavigationStop();
+    if(Job.RoadProgressWaypoint!=Job.Waypoint || Distance+25.<Job.RoadBestDistance || Held)
+    {
+        Job.RoadProgressWaypoint=Job.Waypoint;
+        Job.RoadBestDistance=Distance;
+        Job.RoadProgressAt=TrafficClock;
+    }
+    // Continuous unheld driving without measurable progress is still a fault.
+    // Legitimate queue, safety and navigation holds start a fresh drive window.
+    return LaneCount==9 && !Held && TrafficClock-Job.RoadProgressAt>=120.;
+}
+
+bool APortSiteLogistics::ValidateRoadRecoveryWait(int32 Lane,FString& Error) const
+{
+    if(!Jobs.IsValidIndex(Lane) || !Vehicles.IsValidIndex(Lane))
+    { Error=TEXT("Invalid AGV road recovery lane"); return false; }
+    const auto& Job=Jobs[Lane]; const auto* V=Vehicles[Lane].Get();
+    const double* Retry=IncidentNextRouteAttempt.Find(Lane);
+    const bool Driving=Job.ExportIndex!=INDEX_NONE?
+        (Job.Stage==3 || Job.Stage==5 || Job.Stage==6 || Job.Stage==FSiteTransfer::ReturnToStandby):
+        (Job.Stage==3 || Job.Stage==5 || Job.Stage==6 || Job.Stage==7 ||
+            Job.Stage==FSiteTransfer::ToCharge || Job.Stage==FSiteTransfer::ReturnToStandby);
+    if(!IsValid(V) || !IncidentRouteWaiting.Contains(Lane) || !Driving || !Retry || !FMath::IsFinite(*Retry) || *Retry<0 ||
+        !V->bIncidentRoadHold || !V->Sensors.bFMSHold || !FMath::IsFinite(V->Speed) || V->Speed<0 || V->Speed>.1f ||
+        FMath::Abs(V->Dynamics.U)>.001 || FMath::Abs(V->Dynamics.V)>.001 ||
+        !Job.Route.IsEmpty() || Job.Waypoint!=0 || RoadReservations.Contains(V->VehicleID) ||
+        RoadReservationEndWaypoint.Contains(V->VehicleID) || RoadTargets.Contains(V->VehicleID))
+    { Error=TEXT("AGV road recovery is not safely stopped with a scheduled retry and released route claims"); return false; }
+    return true;
+}
+
 FPortIncidentRoadClosure* APortSiteLogistics::LoadedDepartureIncident(int32 Lane)
 {
     const auto& Job=Jobs[Lane];
