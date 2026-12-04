@@ -1013,7 +1013,8 @@ int32 APortSiteLogistics::NearestDispatchVehicle(int32 STS,bool Standby,double* 
     TArray<int32> Candidates;
     for(int32 I=0;I<Vehicles.Num();++I)
         if((Jobs[I].Stage==0 || CanRedirectEmptyReturn(I)) && Vehicles[I]->CanAcceptWork() &&
-            TrafficClock>=Jobs[I].DispatchRetryAfter && ParkingDepartureAvailable(I)) Candidates.Add(I);
+            TrafficClock>=Jobs[I].DispatchRetryAfter && ParkingDepartureAvailable(I) &&
+            (!Standby || CanPrestageThroughDepot(I,STS))) Candidates.Add(I);
     Candidates.Sort([&](int32 A,int32 B)
     { return AGVDispatchPolicy::EstimatedApproachDistanceCm(Vehicles[A]->GetActorLocation(),Target,STS,
         bDepotParking && Jobs[A].Stage==0?A:INDEX_NONE)<AGVDispatchPolicy::EstimatedApproachDistanceCm(
@@ -1065,6 +1066,7 @@ void APortSiteLogistics::ScheduleFleet()
             (STSOwners[S]==INDEX_NONE && PreparedCargo[S]==INDEX_NONE)) { Jobs[V]=FSiteTransfer(); continue; }
         if(!ParkingDepartureAvailable(V)) { Jobs[V]=FSiteTransfer(); continue; }
         if(NextVehicles[S]!=INDEX_NONE || PreparedCargo[S]==INDEX_NONE || !YardDispatchReady(PreparedCargo[S])) continue;
+        if(!CanPrestageThroughDepot(V,S)) continue;
         const auto Saved=Jobs[V]; Jobs[V].Stage=7; Jobs[V].bDepotStandbyReservation=false; Jobs[V].bParkingDeparture=true;
         if(PlanRoadRoute(V,false)) NextVehicles[S]=V; else Jobs[V]=Saved;
     }
@@ -1116,9 +1118,8 @@ void APortSiteLogistics::ScheduleFleet()
         }
         else if (const int32 V=NearestDispatchVehicle(S,false); V!=INDEX_NONE) ActivateVehicle(V,S,false);
     }
-    // Keep at most one empty standby in each three-STS berth group. Its
-    // separate painted bay clears the loaded departure tangent without filling
-    // every quay with parked AGVs.
+    // Preposition into each STS's separate painted bay, admitting optional
+    // depot departures only after productive pickups clear the shared exit.
     // Legacy occupied parking rows and cargo-aligned moving docks stay excluded.
     if(bReuseFreedApron && bDepotParking && !bCargoAlignedHandover)
     {
@@ -3202,7 +3203,10 @@ bool APortSiteLogistics::Drive(int32 Lane,float Dt)
             !RoadTargets.Contains(Vehicle->VehicleID) && !(Job.Stage==3 && Job.bRMGReserved))
         {
             Job.LastRerouteAt=TrafficClock;
-            PlanRoadRoute(Lane,true);
+            // Avoid downstream price-chasing by inbound STS queues. Yard
+            // returns can still select a cheaper exit corridor while waiting
+            // at their merge; physical admission remains unchanged.
+            PlanRoadRoute(Lane,true,Job.Stage!=5);
         }
         return false;
     }

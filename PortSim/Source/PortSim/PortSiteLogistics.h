@@ -251,6 +251,8 @@ private:
     friend class FTrafficJunctionTest;
     friend class FAGVLeaseBoundaryTest;
     friend class FAGVRoadRecoveryTest;
+    friend class FAGVCongestionAdmissionTest;
+    bool CanPrestageThroughDepot(int32 Vehicle,int32 STS=INDEX_NONE) const;
     bool RoadProgressStalled(int32 Lane,FVector Target);
     bool ValidateRoadRecoveryWait(int32 Lane,FString& Error) const;
     friend class FEquipmentRecoveryTest;
