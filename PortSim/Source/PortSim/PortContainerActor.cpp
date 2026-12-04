@@ -191,6 +191,8 @@ void APortContainerActor::ApplySecuredMotionFraction(double Fraction)
         SetActorLocationAndRotation(Position,Rotation,false,nullptr,ETeleportType::TeleportPhysics);
     }
     KinematicVelocityCentimetersPerSecond=Velocity;
+    AppliedSecuredPose=FTransform(Rotation,Position);
+    bHasAppliedSecuredPose=true;
     KinematicAccelerationCentimetersPerSecondSquared=FMath::Lerp(PreviousSecuredAcceleration,CurrentSecuredAcceleration,Alpha);
     KinematicJerkCentimetersPerSecondCubed=FMath::Lerp(PreviousSecuredJerk,CurrentSecuredJerk,Alpha);
 }
@@ -247,6 +249,7 @@ void APortContainerActor::ConfigureSpecification(const FPortContainerSpecificati
 void APortContainerActor::ResetCargo(FVector Position)
 {
     bHasSecuredMotionFrame=false; SecuredFrameDurationSeconds=0;
+    bHasAppliedSecuredPose=false;
     Body->SetSimulatePhysics(false);
     SetActorLocationAndRotation(Position,FRotator::ZeroRotator,false,nullptr,ETeleportType::TeleportPhysics);
     Body->SetSimulatePhysics(true);

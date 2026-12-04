@@ -4206,17 +4206,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
             !FMath::IsFinite(Actor->MassKg) || Actor->MassKg<=0)
         { Error=TEXT("Invalid container size or gross mass specification"); return false; }
         Actors.Add(Actor);
-        FVector ExpectedPosition=Cargo.Transform.GetLocation(),ExpectedVelocity=FVector::ZeroVector,ExpectedAcceleration=FVector::ZeroVector,ExpectedJerk=FVector::ZeroVector;FQuat ExpectedRotation=Cargo.Transform.GetRotation();
-        ResolveVesselTransform(Cargo,ExpectedPosition,ExpectedRotation,ExpectedVelocity,ExpectedAcceleration,ExpectedJerk);
-        if (Cargo.State==0 && (Actor->LocationOwner!=ECargoOwner::Ship || Actor->GetAttachParentActor() ||
-            Actor->GetBody()->IsSimulatingPhysics() || !Actor->GetActorLocation().Equals(ExpectedPosition,.5f) ||
-            FQuat::ErrorAutoNormalize(Actor->GetActorQuat(),ExpectedRotation)>.0001f))
-        {
-            Error=FString::Printf(TEXT("Secured ship cargo %d mismatch: owner=%d attached=%d physics=%d position_error_cm=%.4f rotation_error=%.6f"),
-                Cargo.ID,int32(Actor->LocationOwner),Actor->GetAttachParentActor()!=nullptr,Actor->GetBody()->IsSimulatingPhysics(),
-                FVector::Distance(Actor->GetActorLocation(),ExpectedPosition),FQuat::ErrorAutoNormalize(Actor->GetActorQuat(),ExpectedRotation));
-            return false;
-        }
+        if(Cargo.State==0 && !ValidateSecuredShipCargo(Cargo,Error)) return false;
         if (IDs.Contains(Cargo.ID)) { Error=TEXT("Duplicate manifest cargo ID"); return false; }
         if (Cargo.State==2 && Cargo.HandoverMask!=7) { Error=TEXT("Delivered cargo bypassed STS/AGV/RMG handover" ); return false; }
         if (Cargo.State==2 && !Actor->GetActorLocation().Equals(Yard[Cargo.PlannedSlot].Position,10.f))
@@ -4442,9 +4432,7 @@ bool APortSiteLogistics::Validate(FString& Error) const
         if(!Crane->IsBusy()) continue;
         const int32 AssignedVehicle=STSOwners[STS];
         const int32 Prepared=PreparedCargo[STS];
-        if(AssignedVehicle==INDEX_NONE && PreparedStarted[STS] && Manifest.IsValidIndex(Prepared) &&
-            Manifest[Prepared].State==1 && Manifest[Prepared].Actor.Get()==Crane->CargoActor &&
-            Yard.IsValidIndex(Manifest[Prepared].PlannedSlot) && !Crane->IsDestinationReady() && Crane->Stage<=5) continue;
+        if(AssignedVehicle==INDEX_NONE && HasPreparedSTSAdmission(STS)) continue;
         if(!Jobs.IsValidIndex(AssignedVehicle) || Jobs[AssignedVehicle].Slot==INDEX_NONE ||
             (Jobs[AssignedVehicle].Actor.Get()!=Crane->CargoActor &&
                 (!Manifest.IsValidIndex(Jobs[AssignedVehicle].ExtraCargo) || Manifest[Jobs[AssignedVehicle].ExtraCargo].Actor.Get()!=Crane->CargoActor)))

@@ -244,6 +244,9 @@ private:
     friend class FShipArrivalPlacementTest;
     friend class FNoEventCollisionTest;
     friend class FActiveCargoPresentationTest;
+    friend class FValidationRulesTest;
+    bool ValidateSecuredShipCargo(const FSiteShipCargo& Cargo,FString& Error) const;
+    bool HasPreparedSTSAdmission(int32 STS) const;
     friend class FInlandRoadTrafficTest;
     friend class FTrafficJunctionTest;
     friend class FAGVLeaseBoundaryTest;

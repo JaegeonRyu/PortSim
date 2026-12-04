@@ -35,6 +35,9 @@ public:
         FVector JerkCentimetersPerSecondCubed=FVector::ZeroVector,double FrameDurationSeconds=0.,bool ApplyPose=true);
     /** Interpolate the latest vessel-motion frame for fixed-rate crane substeps. */
     void ApplySecuredMotionFraction(double Fraction);
+    /** Physical collider's last commanded sample; unsampled cargo stays at its booked base pose. */
+    FTransform SecuredPhysicalReference(const FTransform& BasePose) const
+    { return bHasAppliedSecuredPose?AppliedSecuredPose:BasePose; }
     void SetSecuredMotionWindow(double Start,double End);
     void BeginVisualFrame();
     void EndVisualFrame();
@@ -77,4 +80,6 @@ private:
     FVector CachedMotionPosition=FVector::ZeroVector, CachedMotionVelocity=FVector::ZeroVector;
     FQuat CachedMotionRotation=FQuat::Identity;
     bool bHasSecuredMotionFrame=false;
+    FTransform AppliedSecuredPose=FTransform::Identity;
+    bool bHasAppliedSecuredPose=false;
 };
