@@ -1007,6 +1007,8 @@ bool APortSiteLogistics::CanRedirectEmptyReturn(int32 Vehicle) const
 
 int32 APortSiteLogistics::NearestDispatchVehicle(int32 STS,bool Standby,double* ArrivalSeconds)
 {
+    // Build against real missions before installing any temporary route probe.
+    if(!bTrafficIndexReady) BeginTrafficFrame();
     int32 Best=INDEX_NONE; double BestETA=MAX_dbl;
     if(ArrivalSeconds) *ArrivalSeconds=MAX_dbl;
     const FVector Target=Standby?QueueQuay(STS):CargoQuay(PreparedCargo[STS]);
@@ -1027,9 +1029,12 @@ int32 APortSiteLogistics::NearestDispatchVehicle(int32 STS,bool Standby,double* 
         if(Best!=INDEX_NONE && Lower>BestETA+.01) continue;
         auto Saved=MoveTemp(Jobs[I]); auto& Probe=Jobs[I]; Probe=FSiteTransfer();
         Probe.Stage=Standby?7:6; Probe.STS=STS; Probe.Cargo=PreparedCargo[STS]; Probe.bParkingDeparture=Saved.Stage==0;
-        double Distance=0.; const bool Reachable=PlanRoadRoute(I,false,false,MAX_dbl,&Distance);
-        Jobs[I]=MoveTemp(Saved); if(!Reachable) continue;
-        const double ETA=Distance/AGVDispatchPolicy::DispatchSpeedCmPerSecond+20.+Delay;
+        // A reachable but occupied first corridor adds the reassignment
+        // horizon to ETA. Keep it eligible when every clear vehicle is much
+        // farther away; strict exclusion starves cranes during short queues.
+        double Distance=MAX_dbl; const bool Clear=PlanRoadRoute(I,false,true,MAX_dbl,&Distance);
+        Jobs[I]=MoveTemp(Saved); if(Distance==MAX_dbl) continue;
+        const double ETA=Distance/AGVDispatchPolicy::DispatchSpeedCmPerSecond+20.+Delay+(Clear?0.:45.);
         const bool Tie=FMath::IsNearlyEqual(ETA,BestETA,.01);
         if(Best==INDEX_NONE || (!Tie && ETA<BestETA) || (Tie &&
             (Vehicles[I]->CompletedJobs<Vehicles[Best]->CompletedJobs ||
@@ -2351,8 +2356,9 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         *PreviewDistanceCm=0;
         FVector From=Start;
         for(const FVector& Point:Candidate) { *PreviewDistanceCm+=FVector::Dist2D(From,Point); From=Point; }
-        return true;
     }
+    // Preserve a reachable preview's distance even if its departure is busy.
+    // Dispatch can price that queue; committing a clear-only route still fails.
     if(RequireClearDeparture)
     {
         if(Candidate.IsEmpty()) return false;
@@ -2360,6 +2366,7 @@ bool APortSiteLogistics::PlanRoadRoute(int32 Lane,bool Congested,bool RequireCle
         const auto Corridor=BuildRoadCorridor(*Vehicle,Candidate[0],&Candidate,0,Candidate.Num(),false);
         if(FindRoadCorridorBlocker(*Vehicle,Candidate[0],Corridor,&Candidate,0)!=INDEX_NONE) return false;
     }
+    if(PreviewDistanceCm) return true;
     if(ApronLoaded && !Congested)
     {
         double Distance=0; FVector From=Start;

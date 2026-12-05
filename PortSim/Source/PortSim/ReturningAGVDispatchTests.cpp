@@ -38,6 +38,13 @@ bool FReturningAGVDispatchTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Selection preserves the return mission, reservation and physical pose"),
         Job.Stage==5 && Job.Route==OldRoute && Site->RoadReservations.Contains(ID) &&
         Site->RoadReservationEndWaypoint.FindRef(ID)==1 && Returning->GetActorTransform().Equals(Pose));
+    const TArray<FBox> ShortQueue={FBox(Pose.GetLocation()-FVector(500),Pose.GetLocation()+FVector(500))};
+    Site->RoadReservations.Add(999,ShortQueue); Site->ReservationIndex.Set(999,ShortQueue);
+    TestEqual(TEXT("A short queue does not exclude a nearby return in favour of a much farther depot vehicle"),
+        Site->NearestDispatchVehicle(4,false),1);
+    TestTrue(TEXT("Pricing a queued candidate retains its current mission and both leases"),
+        Job.Stage==5 && Job.Route==OldRoute && Site->RoadReservations.Contains(ID) && Site->RoadReservations.Contains(999));
+    Site->RoadReservations.Remove(999); Site->ReservationIndex.Remove(999);
     Returning->BatteryPercent=20;
     TestEqual(TEXT("Low battery return cannot displace a charged depot AGV"),Site->NearestDispatchVehicle(4,false),0);
     Returning->BatteryPercent=60; Returning->bNeedsCharge=true;
@@ -74,6 +81,24 @@ bool FReturningAGVDispatchTest::RunTest(const FString& Parameters)
         Pickup.Stage=6; Pickup.STS=STS; Pickup.Cargo=0; Pickup.bParkingDeparture=true;
         TestTrue(FString::Printf(TEXT("Depot route reaches expanded STS %d"),STS+1),Site->PlanRoadRoute(0,false));
     }
+    // A preview used by dispatch must enforce the same swept departure
+    // clearance as a committed route, without consuming or releasing leases.
+    auto& Preview=Site->Jobs[0]; Preview=FSiteTransfer();
+    Preview.Stage=6; Preview.STS=4; Preview.Cargo=0; Preview.bParkingDeparture=true;
+    Site->BeginTrafficFrame();
+    double Distance=0;
+    TestTrue(TEXT("A clear departure can be previewed"),Site->PlanRoadRoute(0,false,true,MAX_dbl,&Distance));
+    const FVector Park=Site->Vehicles[0]->GetActorLocation();
+    const TArray<FBox> Blocked={FBox(Park-FVector(1000,1000,250),Park+FVector(1000,1000,250))};
+    Site->RoadReservations.Add(999,Blocked); Site->ReservationIndex.Set(999,Blocked);
+    TestTrue(TEXT("A distance-only preview remains available for a blocked route"),Site->PlanRoadRoute(0,false,false,MAX_dbl,&Distance));
+    TestFalse(TEXT("Dispatch preview rejects an occupied first swept corridor"),Site->PlanRoadRoute(0,false,true,MAX_dbl,&Distance));
+    TestTrue(TEXT("A blocked reachable preview exposes distance for a bounded ETA penalty"),Distance>0. && Distance<MAX_dbl);
+    TestTrue(TEXT("Rejected preview retains the mission, physical pose and other reservation"),
+        Preview.Stage==6 && Preview.Route.IsEmpty() && Site->RoadReservations.Contains(999) &&
+        Site->Vehicles[0]->GetActorLocation().Equals(Park));
+    Site->RoadReservations.Remove(999); Site->ReservationIndex.Remove(999);
+    TestTrue(TEXT("Dispatch preview resumes after the corridor is released"),Site->PlanRoadRoute(0,false,true,MAX_dbl,&Distance));
     World->DestroyWorld(false); return true;
 }
 #endif
