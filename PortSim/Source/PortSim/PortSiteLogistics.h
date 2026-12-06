@@ -79,6 +79,7 @@ struct FSiteTransfer
     bool bRouteStartValid=false;
     bool bYardReleased=false, bRMGReserved=false, bParkingDeparture=false;
     bool bSecondSTSStandby=false, bEarlyRMGReturn=false;
+    bool bDepotStandbyReservation=false;
     bool bYardAdvanceBooking=false; // next service only; cannot enter the road to the RMG
     double TrafficWaitSeconds=0, YardWaitSeconds=0, LastRerouteAt=-10;
     double DispatchRetryAfter=0;

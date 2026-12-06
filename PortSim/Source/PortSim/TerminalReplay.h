@@ -41,6 +41,10 @@ private:
     void ReleasePhysicsRegistry();
 };
 
+#if NO_LOGGING
+#define PORTSIM_SIM_LOG(Category,Verbosity,Format,...) do {} while(0)
+#else
 #define PORTSIM_SIM_LOG(Category,Verbosity,Format,...) \
     do { if(!Category.IsSuppressed(ELogVerbosity::Verbosity)) \
         FTerminalReplay::Log(Category.GetCategoryName(),ELogVerbosity::Verbosity,FString::Printf(Format,##__VA_ARGS__)); } while(0)
+#endif
