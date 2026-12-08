@@ -74,10 +74,41 @@ bool FSTSCoordinatedTravelTest::RunTest(const FString& Parameters)
         FPaths::ProjectConfigDir()/TEXT("STS_Simulation.json")))) return false;
     const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
         .RequiresHitProxies(false).CreateNavigation(false).CreateAISystem(false);
-    auto Run=[&](int32 LengthFt,double Wind,bool Coordinated,bool Obstacle)
+    // Adjacent STS cargo/portal geometry can occupy the interior of the broad
+    // rectangular reservation without blocking a safe sequence of two axes.
     {
         auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
-        const FVector Home(100000,0,0),Source=Home+FVector(-3000,0,500),Destination=Home+FVector(3000,0,349.5);
+        auto* Crane=World->SpawnActor<APortWorkingCrane>();
+        Crane->SetSTSProfile(Profile);
+        Crane->Configure(1,true,FVector(-5200,0,500),FVector(5400,-2400,349.5));
+        auto* Cargo=Crane->CargoActor.Get();
+        Cargo->GetBody()->SetSimulatePhysics(false);
+        Crane->bCarrying=true;
+        Crane->Observation.SpreaderPosition=FVector(-5200,0,1900);
+        Crane->Observation.CargoPosition=FVector(-5200,0,1745.5);
+        auto* Blocker=World->SpawnActor<AStaticMeshActor>();
+        auto* Body=Blocker->GetStaticMeshComponent();
+        Body->SetMobility(EComponentMobility::Movable);
+        Body->SetStaticMesh(Crane->Pads[0]->GetStaticMesh());
+        Blocker->SetActorLocation(FVector(350,-1000,1900));
+        Blocker->SetActorScale3D(FVector(1,1,30));
+        Body->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+        const FVector Destination(5400,-2400,1900);
+        FVector Target;
+        TestFalse(TEXT("Neighbouring portal blocks the rectangular reservation"),Crane->STSTransferClear(Destination));
+        TestTrue(TEXT("Clear trolley-only segment remains usable"),Crane->SelectSTSTransferTarget(Destination,Target));
+        TestTrue(TEXT("Trolley waypoint retains current gantry position"),Target.Equals(FVector(5400,0,1900),.1));
+        Blocker->SetActorLocation(FVector(350,-380,1900));
+        TestTrue(TEXT("Gantry-only escape is available when trolley corridor is blocked"),Crane->SelectSTSTransferTarget(Destination,Target));
+        TestTrue(TEXT("Gantry waypoint retains current trolley position"),Target.Equals(FVector(-5200,-2400,1900),.1));
+        Blocker->SetActorLocation(FVector(-5200,0,1900));
+        TestFalse(TEXT("A real obstruction still prevents all travel"),Crane->SelectSTSTransferTarget(Destination,Target));
+        World->DestroyWorld(false);
+    }
+    auto Run=[&](int32 LengthFt,double Wind,bool Coordinated,bool Obstacle,bool Detour=false)
+    {
+        auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+        const FVector Home(100000,0,0),Source=Home+FVector(-3000,0,500),Destination=Home+FVector(3000,Detour?-2400:0,349.5);
         auto* Crane=World->SpawnActor<APortWorkingCrane>(Home,FRotator::ZeroRotator);
         Crane->SetSTSProfile(Profile);
         Crane->bCoordinatedSTSTravel=Coordinated;
@@ -111,6 +142,17 @@ bool FSTSCoordinatedTravelTest::RunTest(const FString& Parameters)
             Blocker->InitializeContainer(9001);
             Blocker->GetBody()->SetSimulatePhysics(false);
         }
+        AStaticMeshActor* Portal=nullptr;
+        if(Detour)
+        {
+            Portal=World->SpawnActor<AStaticMeshActor>();
+            auto* Body=Portal->GetStaticMeshComponent();
+            Body->SetMobility(EComponentMobility::Movable);
+            Body->SetStaticMesh(Crane->Pads[0]->GetStaticMesh());
+            Portal->SetActorLocation(Home+FVector(350,-1000,1500));
+            Portal->SetActorScale3D(FVector(1,1,30));
+            Body->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+        }
         bool RaisedWhileTravelling=false,ClearOfObstacle=true,LocksValid=true;
         for(int32 Step=0;Step<60*300 && !Crane->CompletedJobs && Crane->Fault.IsEmpty();++Step)
         {
@@ -126,9 +168,10 @@ bool FSTSCoordinatedTravelTest::RunTest(const FString& Parameters)
                         Moving.Min.Y<=Fixed.Max.Y && Moving.Max.Y>=Fixed.Min.Y)
                         ClearOfObstacle &= Moving.Min.Z>Fixed.Max.Z;
                 }
+                if(Portal) ClearOfObstacle &= !Cargo->GetBody()->Bounds.GetBox().Intersect(Portal->GetStaticMeshComponent()->Bounds.GetBox());
             }
         }
-        const FString Case=FString::Printf(TEXT("%d ft wind=%.0f coordinated=%d obstacle=%d"),LengthFt,Wind,Coordinated,Obstacle);
+        const FString Case=FString::Printf(TEXT("%d ft wind=%.0f coordinated=%d obstacle=%d detour=%d"),LengthFt,Wind,Coordinated,Obstacle,Detour);
         if(!Crane->CompletedJobs) UE_LOG(LogTemp,Display,TEXT("STS_TRANSFER_INCOMPLETE: %s stage=%d head=%s cargo=%s supported=%d aligned=%d fresh=%d phase=%d reason=%s fault=%s"),
             *Case,Crane->Stage,*Crane->Head.ToString(),*Cargo->GetActorLocation().ToString(),Crane->Observation.bCargoSupported,
             Crane->Observation.bAGVAligned,Crane->Observation.IsFresh(Crane->SimulationTime,Profile.SensorMaxAge),int32(Crane->Pickup.Phase),*Crane->Pickup.Reason,*Crane->Fault);
@@ -150,6 +193,8 @@ bool FSTSCoordinatedTravelTest::RunTest(const FString& Parameters)
             Sequential>0 && Coordinated>0 && Coordinated<Sequential-5.);
     }
     Run(40,0,true,true);
+    Run(20,0,true,false,true);
+    Run(40,0,true,false,true);
     return true;
 }
 #endif

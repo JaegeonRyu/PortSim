@@ -322,8 +322,9 @@ void APortWorkingCrane::SampleSTS(bool Force)
     else
     {
         const FVector Destination=Local(Slots[1-SourceSlot]);
+        FVector TravelTarget;
         S.bCraneClear=!bCoordinatedSTSTravel || Stage!=4 || !bCarrying ||
-            STSTransferClear(FVector(Destination.X,Destination.Y,Local(S.SpreaderPosition).Z));
+            SelectSTSTransferTarget(FVector(Destination.X,Destination.Y,Local(S.SpreaderPosition).Z),TravelTarget);
     }
     }
     for(const auto& Mount:STSProfile.Dynamics.Mounts)

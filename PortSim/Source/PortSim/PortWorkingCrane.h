@@ -215,6 +215,7 @@ private:
     void SampleSTS(bool Force=false);
     bool MoveSTS(FVector Target,float Dt);
     bool STSTransferClear(FVector Target,bool Landing=false) const;
+    bool SelectSTSTransferTarget(FVector Destination,FVector& Target) const;
     bool CargoSupported() const;
     bool AGVAligned() const;
     void ClearSTSState();
