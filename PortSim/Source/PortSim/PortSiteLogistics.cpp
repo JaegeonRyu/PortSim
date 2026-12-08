@@ -4011,6 +4011,18 @@ bool APortSiteLogistics::Validate(FString& Error) const
     if (BaselineYard-InitialYard!=ReceivingCapacity || ReceivingCapacity<InitialShipCount()) { Error=TEXT("Insufficient receiving capacity"); return false; }
     if (LaneCount==9)
     {
+        for(int32 S=1;S<LaneCount;++S)
+        {
+            const auto* Previous=Equipment[YardCraneCount+S-1].Get();
+            const auto* Current=Equipment[YardCraneCount+S].Get();
+            const double Gap=Current->GantryWorldY()-Previous->GantryWorldY();
+            if(Gap+1.<Previous->STSSeparationCm(*Current))
+            {
+                Error=FString::Printf(TEXT("STS rail clearance violated: STS%d/STS%d centres=%.2fcm required=%.2fcm"),
+                    S,S+1,Gap,Previous->STSSeparationCm(*Current));
+                return false;
+            }
+        }
         int32 VesselCounts[3]={0,0,0};
         for (const auto& Cargo:Manifest)
         {
@@ -4241,6 +4253,16 @@ bool APortSiteLogistics::Validate(FString& Error) const
             if(Job.Stage==FSiteTransfer::Charging && (V->Speed>.1f || !V->GetActorLocation().Equals(
                 ChargingBayPosition(Job.ChargingBay),AGVReference::DockingAccuracyCm+1.f)))
             { Error=TEXT("Charging outside stationary assigned bay"); return false; }
+            continue;
+        }
+        if(Job.bDepotStandbyReservation)
+        {
+            // A second reservation stays at its depot bay until promoted.
+            // It does not yet own NextVehicles or the physical quay queue.
+            if(Job.Stage!=8 || Job.STS<0 || Job.STS>=LaneCount || Job.Actor.IsValid() || Job.Cargo!=INDEX_NONE ||
+                !Job.Route.IsEmpty() || Vehicles[Lane]->Speed>.1f || Vehicles[Lane]->PayloadKg>.1f ||
+                !Vehicles[Lane]->GetActorLocation().Equals(FleetPark(Lane),AGVReference::DockingAccuracyCm+1.f))
+            { Error=TEXT("Invalid stationary depot standby reservation"); return false; }
             continue;
         }
         if(Job.bSecondSTSStandby)

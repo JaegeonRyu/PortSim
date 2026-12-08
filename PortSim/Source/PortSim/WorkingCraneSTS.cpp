@@ -10,6 +10,71 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "SpreaderTelescope.h"
+#include "EngineUtils.h"
+
+void APortWorkingCrane::SampleSTSRailSafety()
+{
+    auto& S=Observation;
+    S.RailTimestamp=SimulationTime; S.RailLocalY=Head.Y;
+    S.RailCentres=FVector2D(MAX_flt,MAX_flt); S.RailRequired=FVector2D(2500,2500);
+    S.RailClosing=FVector2D::ZeroVector; S.CraneDistance=-1; S.bRailClear=true;
+    const auto* Mount=STSProfile.Dynamics.Mounts.FindByPredicate([](const auto& M){return M.Key==TEXT("gantry_collision");});
+    const double Range=Mount?FMath::Min(Mount->Maximum,double(FogVisibilityMeters))*100.:0.;
+    S.bRailSensorValid=STSProfile.bReady && bIndependentTravelSafetyHealthy && Mount && Mount->Scan && Range>=2500.;
+    if(!S.bRailSensorValid) S.bRailClear=false;
+    for(TActorIterator<APortWorkingCrane> It(GetWorld());It;++It)
+    {
+        const auto* Other=*It;
+        if(Other==this || !Other->bConfigured || !Other->bSTS ||
+            FMath::Abs(Other->Home.X-Home.X)>100. || FMath::Abs(Other->Orientation.GetForwardVector().Dot(Orientation.GetForwardVector()))<.99) continue;
+        const double Delta=Orientation.UnrotateVector(FVector(0,Other->GantryWorldY()-GantryWorldY(),0)).Y;
+        const double Gap=FMath::Max(0.,FMath::Abs(Delta)-STSRailHalfSpan-Other->STSRailHalfSpan);
+        if(Gap>Range) continue;
+        S.CraneDistance=S.CraneDistance<0?Gap:FMath::Min(double(S.CraneDistance),Gap);
+        const int32 Side=Delta<0?0:1; const double Sign=Side?1.:-1.;
+        const double OtherVelocity=Orientation.UnrotateVector(Other->Orientation.RotateVector(Other->AxisVelocity)).Y;
+        const double OtherToward=FMath::Max(0.,-Sign*OtherVelocity);
+        const double OwnToward=FMath::Max(0.,Sign*AxisVelocity.Y);
+        const double OtherAcceleration=Other->RailAccelerationLimit(Other->STSProfile.GantryAcceleration);
+        const double OwnAcceleration=RailAccelerationLimit(STSProfile.GantryAcceleration);
+        const double Required=STSSeparationCm(*Other)+OtherToward*STSProfile.SensorMaxAge+
+            OtherToward*OtherToward/(2*FMath::Max(.001,OtherAcceleration));
+        if(FMath::Abs(Delta)-Required<S.RailCentres[Side]-S.RailRequired[Side])
+        {
+            S.RailCentres[Side]=FMath::Abs(Delta); S.RailRequired[Side]=Required;
+            S.RailClosing[Side]=OtherToward;
+        }
+        if(FMath::Abs(Delta)<Required+OwnToward*STSProfile.SensorMaxAge+OwnToward*OwnToward/(2*FMath::Max(.001,OwnAcceleration))) S.bRailClear=false;
+    }
+}
+
+bool APortWorkingCrane::STSRailMoveClear(double LocalY,double Velocity) const
+{
+    const double Stroke=LocalY-Head.Y;
+    if(FMath::Abs(Stroke)<1.e-7) return true;
+    const auto& S=Observation;
+    const double Age=SimulationTime-S.RailTimestamp;
+    if(!S.bRailSensorValid || Age<0 || Age>STSProfile.SensorMaxAge) return false;
+    const int32 Side=Stroke<0?0:1;
+    const double Acceleration=RailAccelerationLimit(STSProfile.GantryAcceleration);
+    const double SinceSample=(Side?1.:-1.)*(LocalY-S.RailLocalY);
+    return S.RailCentres[Side]-SinceSample-S.RailClosing[Side]*Age >=
+        S.RailRequired[Side]+FMath::Abs(Velocity)*STSProfile.SensorMaxAge+Velocity*Velocity/(2*FMath::Max(.001,Acceleration));
+}
+
+double APortWorkingCrane::STSRailSpeedLimit(double Direction,double Step) const
+{
+    const auto& S=Observation;
+    const double Age=SimulationTime-S.RailTimestamp;
+    if(!S.bRailSensorValid || Age<0 || Age>STSProfile.SensorMaxAge) return 0.;
+    const int32 Side=Direction<0?0:1;
+    const double Travel=(Side?1.:-1.)*(Head.Y-S.RailLocalY);
+    const double Distance=FMath::Max(0.,S.RailCentres[Side]-Travel-S.RailClosing[Side]*Age-S.RailRequired[Side]-2.);
+    const double Acceleration=RailAccelerationLimit(STSProfile.GantryAcceleration);
+    const double Reaction=STSProfile.SensorMaxAge+Step;
+    // v*reaction + v^2/(2*a) must fit before the mesh safety boundary.
+    return FMath::Sqrt(FMath::Square(Acceleration*Reaction)+2*Acceleration*Distance)-Acceleration*Reaction;
+}
 
 // Site STS suspension integrates sway/yaw; sensor observations remain synthetic.
 void APortWorkingCrane::SetHandoverVehicle(APortAGVActor* Vehicle)
@@ -255,6 +320,7 @@ void APortWorkingCrane::UpdateShipLandingTarget(FVector Target)
 
 void APortWorkingCrane::SampleSTS(bool Force)
 {
+    if(bSTS && bConfigured && (Force || SimulationTime>=Observation.RailTimestamp+STSProfile.SensorPeriod)) SampleSTSRailSafety();
     if(!STSProfile.bReady || (!IsValid(CargoActor) && !bRMGApproach) || (!Force && SimulationTime<NextSample)) return;
     FlushParts();
     PortSimPerformance::FScope Timing(TEXT("crane_sensors"));
@@ -531,10 +597,7 @@ bool APortWorkingCrane::MoveSTS(FVector Target,float Dt)
                 }
                 else AxisVelocity[I]=FMath::FInterpConstantTo(AxisVelocity[I],FMath::Clamp(Desired,-double(Limits[I]),double(Limits[I])),Step,Acceleration);
                 const double Next=Head[I]+AxisVelocity[I]*Step;
-                const auto* Site=IsValid(CargoActor)?Cast<APortSiteLogistics>(CargoActor->GetOwner()):nullptr;
-                if(I==1 && bSTS && Site && !Site->CanSTSGantryMove(this,(Home+Orientation.RotateVector(FVector(0,Next,0))).Y))
-                { AxisVelocity[I]=0; TravelAcceleration.Y=0; bRailSafetyHold=true; }
-                else Head[I]=Next;
+                Head[I]=Next;
             }
         }
         const double PredictionTime=Age+Substep*Step;
@@ -551,7 +614,22 @@ bool APortWorkingCrane::MoveSTS(FVector Target,float Dt)
         for(int32 I=0;I<2;++I)
         {
             AxisVelocity[I]=FMath::Clamp(AxisVelocity[I]+TravelAcceleration[I]*100*Step,-double(Limits[I]),double(Limits[I]));
-            Head[I]+=AxisVelocity[I]*Step;
+            if(I==1 && bSTS && FMath::Abs(AxisVelocity.Y)>1.e-7)
+            {
+                const double SafeSpeed=STSRailSpeedLimit(AxisVelocity.Y,Step);
+                if(FMath::Abs(AxisVelocity.Y)>SafeSpeed)
+                {
+                    AxisVelocity.Y=FMath::Sign(AxisVelocity.Y)*SafeSpeed;
+                    TravelAcceleration.Y=(AxisVelocity.Y-Previous.Y)/Step*.01;
+                    bRailSafetyHold=true;
+                }
+            }
+            const double Next=Head[I]+AxisVelocity[I]*Step;
+            const auto* Site=IsValid(CargoActor)?Cast<APortSiteLogistics>(CargoActor->GetOwner()):nullptr;
+            if(I==1 && bSTS && (!STSRailMoveClear(Next,AxisVelocity.Y) ||
+                (Site && !Site->CanSTSGantryMove(this,(Home+Orientation.RotateVector(FVector(0,Next,0))).Y))))
+            { AxisVelocity[I]=0; TravelAcceleration.Y=0; bRailSafetyHold=true; }
+            else Head[I]=Next;
         }
         PlantAcceleration=(AxisVelocity-Previous)/Step;
         const bool FollowTilt=Stage==2 && !bCarrying && Observation.bTargetVisible;

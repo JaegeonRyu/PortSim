@@ -70,6 +70,9 @@ struct FSTSObservation
     float RelativeYawDegrees=0, TargetTiltDegrees=0, SkewDegrees=0, HoistAcceleration=0;
     bool bStackProfileValid=false, bCraneClear=true;
     float StackTopZ=0, CraneDistance=-1;
+    bool bRailSensorValid=false,bRailClear=true;
+    double RailTimestamp=-1,RailLocalY=0;
+    FVector2D RailCentres=FVector2D(MAX_flt,MAX_flt),RailRequired=FVector2D(2500,2500),RailClosing=FVector2D::ZeroVector;
 
     bool IsFresh(double Now, float MaxAge) const { return bValid && Now >= Timestamp && Now - Timestamp <= MaxAge; }
     bool AllLocked() const { return Locked[0] && Locked[1] && Locked[2] && Locked[3]; }

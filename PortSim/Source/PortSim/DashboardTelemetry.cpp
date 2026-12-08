@@ -292,6 +292,12 @@ TSharedRef<FJsonObject> APortWorkingCrane::DashboardState() const
             if(M.Key==TEXT("sway_sensor"))Sensor->SetNumberField(TEXT("value"),Observation.SwayDegrees);
             if(M.Key==TEXT("stack_profile"))Sensor->SetBoolField(TEXT("value"),Observation.bStackProfileValid);
             if(M.Key.StartsWith(TEXT("crane_collision_")))Sensor->SetBoolField(TEXT("value"),Observation.bCraneClear);
+            if(M.Key==TEXT("gantry_collision"))
+            {
+                Sensor->SetBoolField(TEXT("value"),Observation.bRailSensorValid && Observation.bRailClear);
+                Sensor->SetBoolField(TEXT("valid"),Observation.bRailSensorValid && SimulationTime-Observation.RailTimestamp<=STSProfile.SensorMaxAge);
+                if(Observation.CraneDistance>=0) Sensor->SetNumberField(TEXT("distance_m"),Observation.CraneDistance*.01);
+            }
             if(M.Key==TEXT("spreader_camera"))Sensor->SetBoolField(TEXT("value"),Observation.bTargetVisible);
             if(M.Key==TEXT("hoist_encoder"))Sensor->SetNumberField(TEXT("value"),(BeamZ-Head.Z)*.01);
             if(M.Key==TEXT("telescope_encoder"))Sensor->SetNumberField(TEXT("value"),TelescopeLengthCm*.01);
@@ -341,6 +347,14 @@ TSharedRef<FJsonObject> APortWorkingCrane::DashboardState() const
         S->SetBoolField(TEXT("landed"),Observation.bLanded);
         S->SetBoolField(TEXT("agv_aligned"),Observation.bAGVAligned);
         S->SetBoolField(TEXT("cargo_supported"),Observation.bCargoSupported);
+        if(bSTS)
+        {
+            S->SetBoolField(TEXT("rail_clear"),Observation.bRailClear);
+            S->SetBoolField(TEXT("rail_sensor_valid"),Observation.bRailSensorValid && SimulationTime-Observation.RailTimestamp<=STSProfile.SensorMaxAge);
+            S->SetNumberField(TEXT("rail_sensor_age_seconds"),SimulationTime-Observation.RailTimestamp);
+            S->SetNumberField(TEXT("rail_half_span_m"),STSRailHalfSpan*.01);
+            if(Observation.CraneDistance>=0) S->SetNumberField(TEXT("crane_distance_m"),Observation.CraneDistance*.01);
+        }
         if(!bSTS)
         {
             S->SetBoolField(TEXT("stack_profile_valid"),Observation.bStackProfileValid);

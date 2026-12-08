@@ -102,6 +102,8 @@ public:
     FVector AssignedDestination() const { return Slots[1-SourceSlot]; }
     FVector2D RailWorkInterval() const;
     float GantryWorldY() const;
+    float STSRailHalfSpanCm() const { return STSRailHalfSpan; }
+    float STSSeparationCm(const APortWorkingCrane& Other) const { return FMath::Max(2500.f,STSRailHalfSpan+Other.STSRailHalfSpan+50.f); }
     float GantryHomeWorldY() const { return Home.Y; }
     UFUNCTION(BlueprintCallable, Category="Operation") void ResetOperation();
     UFUNCTION(BlueprintCallable, Category="Operation") void SetOperationPaused(bool Paused);
@@ -146,6 +148,7 @@ private:
     friend class FRMGAGVHandoverTest;
     friend class FSTSDepartureClearanceTest;
     friend class FSTSCoordinatedTravelTest;
+    friend class FSTSRailSafetyTest;
     friend class FEquipmentPerformanceTest;
     friend class FCameraNightLightingTest;
     bool HasCameraTargetLight(FVector Target) const;
@@ -216,6 +219,10 @@ private:
     bool MoveSTS(FVector Target,float Dt);
     bool STSTransferClear(FVector Target,bool Landing=false) const;
     bool SelectSTSTransferTarget(FVector Destination,FVector& Target) const;
+    void SampleSTSRailSafety();
+    bool STSRailMoveClear(double LocalY,double Velocity) const;
+    double STSRailSpeedLimit(double Direction,double Step) const;
+    float STSRailHalfSpan=1210.f;
     bool CargoSupported() const;
     bool AGVAligned() const;
     void ClearSTSState();

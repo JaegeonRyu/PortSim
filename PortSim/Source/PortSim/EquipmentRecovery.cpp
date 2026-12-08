@@ -26,13 +26,13 @@ void APortSiteLogistics::RebuildSTSStreams()
 bool APortSiteLogistics::CanSTSGantryMove(const APortWorkingCrane* Crane,float Y) const
 {
     if(LaneCount!=9) return true;
-    if(!bRecoveryRailGuard) return true;
     const int32 I=Equipment.IndexOfByKey(Crane);
     if(I<YardCraneCount) return true;
     for(int32 J=YardCraneCount;J<Equipment.Num();++J) if(J!=I)
     {
         const double OtherY=Equipment[J]->GantryWorldY();
-        if((J<I && Y<OtherY+RailClearanceCm) || (J>I && Y>OtherY-RailClearanceCm)) return false;
+        const double Clearance=Crane->STSSeparationCm(*Equipment[J]);
+        if((J<I && Y<OtherY+Clearance) || (J>I && Y>OtherY-Clearance)) return false;
     }
     return true;
 }
@@ -47,13 +47,13 @@ bool APortSiteLogistics::CanSTSService(int32 STS,int32 Cargo,const FVector* Dest
     const FVector Destination=DestinationOverride?*DestinationOverride:
         (bCargoAlignedHandover?FVector(QuayPark(STS).X,C.Transform.GetLocation().Y,0):QuayPark(STS))+FVector(0,0,349.5f);
     if(!Crane->CanReach(C.Actor->GetActorLocation(),Destination)) return false;
-    if(!bRecoveryRailGuard && STS==C.OriginalSTS) return true;
     const double Low=FMath::Min3(double(Crane->GantryWorldY()),C.Transform.GetLocation().Y,Destination.Y);
     const double High=FMath::Max3(double(Crane->GantryWorldY()),C.Transform.GetLocation().Y,Destination.Y);
     for(int32 S=0;S<LaneCount;++S) if(S!=STS)
     {
         const auto Interval=Equipment[YardCraneCount+S]->RailWorkInterval();
-        if(Low<Interval.Y+RailClearanceCm && High>Interval.X-RailClearanceCm) return false;
+        const double Clearance=Crane->STSSeparationCm(*Equipment[YardCraneCount+S]);
+        if(Low<Interval.Y+Clearance && High>Interval.X-Clearance) return false;
     }
     return true;
 }

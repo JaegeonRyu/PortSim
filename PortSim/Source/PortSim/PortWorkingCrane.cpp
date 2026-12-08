@@ -468,6 +468,7 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
 {
     if (!bConfigured) return;
     SimulationTime+=Dt;
+    if(bSTS && SimulationTime>=Observation.RailTimestamp+STSProfile.SensorPeriod) SampleSTSRailSafety();
     if(!bGlobalPaused)
     {
         Production.Clock+=Dt;
@@ -569,7 +570,7 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
         if(SelectSTSTransferTarget(FVector(Destination.X,Destination.Y,Measured.Z),TravelTarget) &&
             FVector::Dist2D(TravelTarget,Destination)>STSProfile.LandingTolerance)
         {
-            StageTime+=Dt;
+            if(!bRailSafetyHold) StageTime+=Dt;
             if(StageTime>STSProfile.StageTimeout) { Stop(TEXT("STS transfer corridor remained obstructed")); return; }
             MoveSTS(FVector(TravelTarget.X,TravelTarget.Y,SafeZ),Dt);
             // Reaching this waypoint is not completion of the transfer stage.

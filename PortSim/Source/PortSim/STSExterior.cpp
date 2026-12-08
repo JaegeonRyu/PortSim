@@ -12,6 +12,13 @@ void APortWorkingCrane::BuildSTSExterior()
         LoadObject<UStaticMesh>(nullptr,TEXT("/Game/PortSim/Assets/Models/DGTSTS/SM_DGT_STS_LandBoom.SM_DGT_STS_LandBoom")),
         LoadObject<UStaticMesh>(nullptr,TEXT("/Game/PortSim/Assets/Models/DGTSTS/SM_DGT_STS_Trolley.SM_DGT_STS_Trolley"))};
     for(auto* Asset:Assets) if(!ensureMsgf(Asset,TEXT("DGT STS exterior asset missing"))) return;
+    // Authored meshes have collision disabled. Their actual longitudinal span
+    // must still participate in the independent rail anti-collision envelope.
+    for(auto* Asset:Assets)
+    {
+        const FBox Bounds=Asset->GetBoundingBox();
+        STSRailHalfSpan=FMath::Max(STSRailHalfSpan,float(FMath::Max(FMath::Abs(Bounds.Min.Y),FMath::Abs(Bounds.Max.Y))));
+    }
     auto Add=[&](const TCHAR* Name,USceneComponent* Parent,UStaticMesh* Asset)
     {
         auto* Mesh=NewObject<UStaticMeshComponent>(this,Name);AddInstanceComponent(Mesh);Mesh->SetupAttachment(Parent);
