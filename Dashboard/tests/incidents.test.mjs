@@ -8,6 +8,41 @@ import {cleanScenario} from '../public/incident-model.mjs';
 import {IncidentUI,incidentRunStatus,renderIncidentRuns} from '../public/incident-view.mjs';
 import {impactModel,impactOverlay} from '../public/control-view.mjs';
 const actors=[{id:'v',type:'agv'},{id:'s',type:'sts'},{id:'r',type:'rmg'}];
+test('the incident composer lists only working equipment and clears a target that stops working',async()=>{
+ const state={incident_control_supported:true,incident_control_version:4,actors:[
+  {id:'agv-moving',name:'AGV 이동',type:'agv',state:'working'},
+  {id:'sts-loading',name:'STS 하역',type:'sts',state:'working'},
+  {id:'rmg-idle',name:'RMG 대기',type:'rmg',state:'idle'},
+  {id:'agv-hold',name:'AGV 대기',type:'agv',state:'fms_hold'},
+  {id:'sts-fault',name:'STS 오류',type:'sts',state:'fault'},
+  {id:'vessel',name:'선박',type:'vessel',state:'working'},
+ ]};
+ const ui=new IncidentUI({snapshot:()=>({state,live:true}),send:()=>{},render:()=>{},notify:()=>{}});
+ ui.draft.target='sts-loading';
+ const targetMarkup=html=>html.match(/<select data-incident-field="target"[^>]*>[\s\S]*?<\/select>/)[0];
+ const initial=targetMarkup(ui.view(state,true));
+ assert.match(initial,/value="agv-moving"/);
+ assert.match(initial,/value="sts-loading" selected/);
+ assert.doesNotMatch(initial,/rmg-idle|agv-hold|sts-fault|vessel/);
+
+ state.actors[1].state='idle';
+ state.actors[2].state='working';
+ const select={options:[],value:'sts-loading'};
+ const fields={};
+ ui.refreshTargets({querySelector:selector=>selector.includes('equipment-fields')?fields:select},state,true);
+ assert.equal(ui.draft.target,'');
+ assert.match(select.innerHTML,/value="rmg-idle"/);
+ assert.doesNotMatch(select.innerHTML,/sts-loading/);
+ assert.match(fields.innerHTML,/data-incident-action="add" disabled/);
+
+ ui.draft.target='sts-loading';
+ await ui.handle({dataset:{incidentAction:'add'}});
+ assert.deepEqual(ui.draft.steps,[]);
+ assert.match(ui.message,/현재 작업 중인 대상 장비/);
+ const empty=ui.view({...state,actors:[]},true);
+ assert.match(targetMarkup(empty),/disabled.*현재 작업 중인 장비가 없습니다/);
+ assert.match(empty,/data-incident-action="weather-add">/);
+});
 test('weather precedes the composer and sensor recovery time is read-only',()=>{
  const ui=new IncidentUI({snapshot:()=>({}),send:()=>{},render:()=>{},notify:()=>{}});
  const html=ui.view({actors,incident_control_supported:true,incident_control_version:4},true);
