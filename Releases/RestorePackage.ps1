@@ -21,7 +21,32 @@ if((Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash -ne $expectedHash)
 Write-Host "Verified original package ZIP: $output"
 if($Extract) {
     $folder=Join-Path $OutputDirectory 'PortSim-v1.2.1-Windows-x64'
-    if(Test-Path -LiteralPath $folder) {Write-Host "Package folder already exists; preserving it: $folder"}
-    else {Expand-Archive -LiteralPath $output -DestinationPath $OutputDirectory}
+    if(Test-Path -LiteralPath $folder) {
+        $marker=Join-Path $folder '.package-sha256'
+        if(-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $expectedHash) {
+            throw "An existing package folder will not be overwritten. Use another output directory: $folder"
+        }
+        Write-Host "Verified package folder already exists: $folder"
+    }
+    else {
+        # Windows PowerShell 5 Expand-Archive fails on the long reference-image
+        # names in this package. Windows' built-in tar supports those ZIP paths.
+        $tar=Join-Path $env:SystemRoot 'System32\tar.exe'
+        if(-not (Test-Path -LiteralPath $tar)) {throw 'Windows tar.exe is required (Windows 10/11).'}
+        $staging=Join-Path $OutputDirectory ('.portsim-extract-'+[Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $staging | Out-Null
+        & $tar -xf $output -C $staging
+        if($LASTEXITCODE -ne 0) {throw "ZIP extraction failed. Diagnostic files remain at: $staging"}
+        $stagedPackage=Join-Path $staging 'PortSim-v1.2.1-Windows-x64'
+        foreach($required in @('PortSim.exe','Runtime\node.exe','PortSim\Binaries\Win64\PortSim-Win64-Shipping.exe','StartPortSim.cmd')) {
+            if(-not (Test-Path -LiteralPath (Join-Path $stagedPackage $required))) {throw "Extracted package is missing $required"}
+        }
+        $root=[IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\')+'\'
+        if(-not [IO.Path]::GetFullPath($stagedPackage).StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -or
+            -not [IO.Path]::GetFullPath($folder).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) {throw 'Unexpected extraction destination'}
+        [IO.File]::WriteAllText((Join-Path $stagedPackage '.package-sha256'),$expectedHash)
+        [IO.Directory]::Move([IO.Path]::GetFullPath($stagedPackage),[IO.Path]::GetFullPath($folder))
+        Remove-Item -LiteralPath $staging
+    }
     Write-Host "Run: $folder\StartPortSim.cmd"
 }
