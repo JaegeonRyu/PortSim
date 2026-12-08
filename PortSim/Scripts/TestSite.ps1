@@ -81,7 +81,18 @@ foreach ($case in $cases) {
             throw "Site test failed. See $testLog"
         }
         $completed = 0
-        $reports = Get-ChildItem -LiteralPath (Join-Path $root 'Saved\Results') -Filter 'Site_*.csv' | Where-Object { $_.LastWriteTime -ge $started }
+        # Concurrent seeds have independent GUID reports. Never validate another
+        # process's CSV just because it was written after this run started.
+        $reportMatches=[regex]::Matches($text,'(?m)SITE_REPORT: ([^\r\n]+\.csv)\s*$')
+        if(-not $reportMatches.Count) { throw "Site report path missing from $testLog" }
+        # UE may log a path relative to Engine/Binaries; the unique filename
+        # belongs to this project's Results directory regardless of shell cwd.
+        # Initialization and reset also announce empty reports. Filter them
+        # below by completed workload, while keeping this run's GUIDs only.
+        $reports = @($reportMatches | ForEach-Object {
+            $reportName=[IO.Path]::GetFileName($_.Groups[1].Value.Trim())
+            Get-Item -LiteralPath (Join-Path (Join-Path $root 'Saved\Results') $reportName) -ErrorAction SilentlyContinue
+        } | Sort-Object FullName -Unique)
         foreach ($report in $reports) {
             $rows = @(Import-Csv -LiteralPath $report.FullName)
             if ($rows.Count -lt $expectedShipments -or ($case -ne 'Flow' -and $rows.Count -ne $expectedShipments)) { continue }
