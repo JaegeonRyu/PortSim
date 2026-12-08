@@ -69,6 +69,8 @@ void APortSiteLogistics::SetAGVIncidentDriveFailure(int32 Lane,bool Failed,doubl
 void APortSiteLogistics::RefreshAGVIncidentControl()
 {
     TArray<int32> FailedPickups;
+    TSet<int32> VehiclesToRecheck;
+    TSet<FString> ReopenedCauses;
     for(auto It=IncidentRoadClosures.CreateIterator();It;++It)
     {
         auto& Zone=It.Value();
@@ -83,6 +85,8 @@ void APortSiteLogistics::RefreshAGVIncidentControl()
             Vehicle->Dynamics.Fault.IsEmpty()&&Vehicle->Speed<=.1f)
         {
             RecordRecoveryEvent(TEXT("road_reopened"),Vehicle,Vehicle,Vehicle);
+            VehiclesToRecheck.Add(Vehicle->VehicleID);
+            ReopenedCauses.Add(Vehicle->GetName());
             It.RemoveCurrent();
             continue;
         }
@@ -99,8 +103,11 @@ void APortSiteLogistics::RefreshAGVIncidentControl()
     for(const auto& Vehicle:Vehicles)
     {
         const FVector At=Vehicle->GetActorLocation();
+        const bool WasHeld=Vehicle->bIncidentHandoverHold;
         Vehicle->bIncidentHandoverHold=FindIncidentRoadClosure(At,At+Vehicle->GetActorRightVector()*.1)!=nullptr;
+        if(!ReopenedCauses.IsEmpty() && WasHeld && !Vehicle->bIncidentHandoverHold) VehiclesToRecheck.Add(Vehicle->VehicleID);
     }
+    if(!ReopenedCauses.IsEmpty()) ResumeTrafficAfterRoadReopening(VehiclesToRecheck,ReopenedCauses);
     if(LaneCount!=9||!HasIncidentRoadClosure()||IncidentClock<NextIncidentYardPlanAt) return;
     NextIncidentYardPlanAt=IncidentClock+5.;
     for(int32 Lane=0;Lane<Jobs.Num();++Lane)
@@ -114,6 +121,82 @@ void APortSiteLogistics::RefreshAGVIncidentControl()
         TSet<int32> Affected={Job.Cargo};
         if(Manifest.IsValidIndex(Job.ExtraCargo)) Affected.Add(Job.ExtraCargo);
         ReplanYardGroup(Affected,{},Zone->Cause.Get());
+    }
+}
+
+void APortSiteLogistics::ResumeTrafficAfterRoadReopening(TSet<int32>& Affected,const TSet<FString>& ReopenedCauses)
+{
+    const bool AllRoadClosuresCleared=!HasIncidentRoadClosure();
+    TSet<int32> DirectWaiters;
+    for(int32 Lane=0;Lane<Jobs.Num();++Lane)
+    {
+        const auto& Job=Jobs[Lane];
+        const auto* Vehicle=Vehicles[Lane].Get();
+        if(ReopenedCauses.Contains(Job.IncidentRoadCause) &&
+            (Vehicle->bIncidentRoadHold || Job.bWaitForIncidentAtBay || IncidentRouteWaiting.Contains(Lane)))
+        {
+            DirectWaiters.Add(Lane);
+            Affected.Add(Vehicle->VehicleID);
+        }
+        else if(AllRoadClosuresCleared && Job.IncidentRoadCause.IsEmpty() && Job.LocalHold.IsEmpty() &&
+            Vehicle->bIncidentRoadHold && IncidentRouteWaiting.Contains(Lane))
+        {
+            // Departure planning can fail before it can name a particular closure.
+            Affected.Add(Vehicle->VehicleID);
+        }
+    }
+
+    // Capture the waiting chain before any route changes; the first vehicle's
+    // footprint still occupies its lane even though its control zone is gone.
+    bool Added=true;
+    while(Added)
+    {
+        Added=false;
+        for(const auto& Vehicle:Vehicles)
+        {
+            const int32 ID=Vehicle->VehicleID;
+            const int32* Blocker=RoadBlockers.Find(ID);
+            if(!Affected.Contains(ID) && Blocker && Affected.Contains(*Blocker) &&
+                (Vehicle->Sensors.bFMSHold || Vehicle->Sensors.bControlledStop))
+            { Affected.Add(ID); Added=true; }
+        }
+    }
+
+    for(int32 Lane=0;Lane<Jobs.Num();++Lane)
+    {
+        auto& Job=Jobs[Lane];
+        auto* Vehicle=Vehicles[Lane].Get();
+        const int32 ID=Vehicle->VehicleID;
+        if(!Affected.Contains(ID) || Vehicle->bDriveFault || Vehicle->bIncidentSensorFault ||
+            Vehicle->Emergency.Active || IsLoadedRecoveryVehicle(Lane) || !Vehicle->Dynamics.Fault.IsEmpty() ||
+            Vehicle->IncidentFaults.Contains(TEXT("localization_loss")) ||
+            Vehicle->IncidentFaults.Contains(TEXT("fms_disconnect")) || Vehicle->bIncidentFMSPending) continue;
+
+        if(DirectWaiters.Contains(Lane))
+        {
+            Job.bWaitForIncidentAtBay=false;
+            Job.IncidentRoadCause.Reset();
+            Job.IncidentRerouteStage=INDEX_NONE;
+            if(!IncidentRouteWaiting.Contains(Lane))
+            {
+                const FVector At=Vehicle->GetActorLocation();
+                const FVector Target=Job.Route.IsValidIndex(Job.Waypoint)?Job.Route[Job.Waypoint]:At;
+                Vehicle->bIncidentRoadHold=FindIncidentRoadClosure(At,Target)!=nullptr;
+            }
+        }
+        if(IncidentRouteWaiting.Contains(Lane))
+        {
+            // Drive clears the stop interlocks after it obtains a valid route.
+            IncidentNextRouteAttempt.Add(Lane,IncidentClock);
+            continue;
+        }
+        if(Vehicle->Speed>.1f || !Job.Route.IsValidIndex(Job.Waypoint) ||
+            TrafficRecoveryTargets.Contains(ID) || TrafficRecoveryYieldTo.Contains(ID)) continue;
+
+        IncidentNextRouteAttempt.Remove(Lane);
+        // Keep a valid route if the planner cannot improve it. Movement still
+        // needs normal road admission and LiDAR clearance on the next tick.
+        PlanRoadRoute(Lane,true);
     }
 }
 

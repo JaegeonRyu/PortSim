@@ -228,6 +228,7 @@ private:
     FPortIncidentRoadClosure* FindIncidentRoadClosure(FVector From,FVector To,bool Record=false);
     void SetAGVIncidentDriveFailure(int32 Lane,bool Failed,double ClearanceM,double RepairDelay);
     void RefreshAGVIncidentControl();
+    void ResumeTrafficAfterRoadReopening(TSet<int32>& Affected,const TSet<FString>& ReopenedCauses);
     bool HoldForIncidentRoad(int32 Lane,FVector From,FVector Target,float Dt);
     void RerouteAroundIncident(int32 Lane);
     FPortIncidentRoadClosure* LoadedDepartureIncident(int32 Lane);
@@ -252,6 +253,7 @@ private:
     friend class FTrafficJunctionTest;
     friend class FAGVLeaseBoundaryTest;
     friend class FAGVRoadRecoveryTest;
+    friend class FAGVRoadReopeningTest;
     friend class FAGVCongestionAdmissionTest;
     bool CanPrestageThroughDepot(int32 Vehicle,int32 STS=INDEX_NONE) const;
     bool RoadProgressStalled(int32 Lane,FVector Target);

@@ -75,4 +75,73 @@ bool FAGVRoadRecoveryTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("An idle export phase is not driving recovery"),Site->ValidateRoadRecoveryWait(0,Error));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAGVRoadReopeningTest,"PortSim.Traffic.RoadReopeningResumesWaitingAGVs",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAGVRoadReopeningTest::RunTest(const FString& Parameters)
+{
+    const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+        .RequiresHitProxies(false).CreateNavigation(false).CreateAISystem(false);
+    auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Site=World->SpawnActor<APortSiteLogistics>();
+    Site->LaneCount=9;
+    Site->IncidentClock=20.;
+    const TArray<FVector> Positions={FVector(12500,50000,0),FVector(8000,50000,0),FVector(8000,52000,0),
+        FVector(8000,55000,0),FVector(8000,60000,0),FVector(8000,62500,0)};
+    Site->Jobs.SetNum(Positions.Num());
+    for(int32 Lane=0;Lane<Positions.Num();++Lane)
+    {
+        auto* Vehicle=World->SpawnActor<APortAGVActor>();
+        Vehicle->InitializeVehicle(100+Lane);
+        Vehicle->ResetVehicle(Positions[Lane]);
+        Vehicle->SetActorRotation(FRotator(0,-90,0));
+        Site->Vehicles.Add(Vehicle);
+        Site->TrafficVehicles.Add(Vehicle);
+    }
+    auto* Repairing=Site->Vehicles[0].Get();
+    auto* Approaching=Site->Vehicles[1].Get();
+    auto& Approach=Site->Jobs[1];
+    const FVector Target(10000,50000,0);
+    Approach.Stage=6;
+    Approach.Route={Target};
+    Approach.RouteStart=Positions[1]; Approach.bRouteStartValid=true;
+    Site->SetAGVIncidentDriveFailure(0,true,12.,20.);
+    Site->SetAGVIncidentDriveFailure(4,true,1.,100.);
+    TestTrue(TEXT("The approaching AGV stops for the control margin"),
+        Site->HoldForIncidentRoad(1,Positions[1],Target,.05f));
+
+    Site->Jobs[2].Stage=7;
+    Site->Jobs[2].IncidentRoadCause=Repairing->GetName();
+    Site->Jobs[2].bWaitForIncidentAtBay=true;
+    Site->QueueRoadRecovery(2);
+    Site->Jobs[3].Stage=7;
+    Site->QueueRoadRecovery(3);
+    Site->RoadBlockers.Add(103,102);
+    Site->Jobs[5].Stage=7;
+    Site->Jobs[5].IncidentRoadCause=Site->Vehicles[4]->GetName();
+    Site->QueueRoadRecovery(5);
+    const double UnrelatedRetry=Site->IncidentNextRouteAttempt.FindRef(5);
+
+    Site->SetAGVIncidentDriveFailure(0,false,0.,0.);
+    Site->RefreshAGVIncidentControl();
+    TestEqual(TEXT("The directly affected AGV retries immediately"),Site->IncidentNextRouteAttempt.FindRef(2),Site->IncidentClock);
+    TestEqual(TEXT("The queue behind the affected AGV also retries immediately"),Site->IncidentNextRouteAttempt.FindRef(3),Site->IncidentClock);
+    TestFalse(TEXT("A released bay no longer waits for the old closure"),Site->Jobs[2].bWaitForIncidentAtBay);
+    TestTrue(TEXT("A vehicle without a new route remains stopped"),Site->Vehicles[2]->Sensors.bFMSHold && Site->Vehicles[2]->bIncidentRoadHold);
+    TestEqual(TEXT("The second closure remains active"),Site->IncidentRoadClosures.Num(),1);
+    TestEqual(TEXT("Waits for the second closure keep their retry schedule"),Site->IncidentNextRouteAttempt.FindRef(5),UnrelatedRetry);
+    TestTrue(TEXT("Waits for the second closure stay held"),Site->Vehicles[5]->bIncidentRoadHold && Site->Vehicles[5]->Sensors.bFMSHold);
+    TestTrue(TEXT("The reopened lane retains a valid route and waits for normal road admission"),
+        Approach.Route==TArray<FVector>{Target} && !Approaching->bIncidentRoadHold && Approaching->Sensors.bFMSHold);
+
+    // A repaired chassis can still block the lane by physically occupying it.
+    Repairing->SetActorLocation(Target);
+    Site->BeginTrafficFrame(); Site->Drive(1,.05f);
+    TestTrue(TEXT("Reopening does not bypass a physical blocker"),Approaching->GetActorLocation().Equals(Positions[1]));
+    Repairing->SetActorLocation(FVector(40000,50000,0));
+    Site->BeginTrafficFrame(); Site->Drive(1,.05f);
+    TestTrue(TEXT("The waiting AGV resumes driving after normal road admission"),Approaching->GetActorLocation().X>Positions[1].X);
+    return true;
+}
 #endif
