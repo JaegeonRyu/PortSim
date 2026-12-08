@@ -336,8 +336,11 @@ function scenarioPage(){return incidentUI.view(state,live)+`<div data-scenario-m
 function updateScenario(){
  incidentUI.observe(state);
  const panel=$('[data-incident-live]');if(!panel){renderContent();return;}
- if(!pointerHeld)document.querySelectorAll('[data-incident-live],[data-incident-records]').forEach(p=>refreshIncidentRuns(p,state,live));
- document.querySelectorAll('.incident-composer fieldset,.incident-weather-panel fieldset').forEach(fieldset=>fieldset.disabled=!live||!state?.incident_control_supported||!!state?.fault||incidentUI.busy);
+ if(!pointerHeld){
+  incidentUI.refreshTargets($('.incident-composer'),state,live);
+  document.querySelectorAll('[data-incident-live],[data-incident-records]').forEach(p=>refreshIncidentRuns(p,state,live));
+ }
+ document.querySelectorAll('.incident-composer fieldset,.incident-weather-panel fieldset').forEach(fieldset=>fieldset.disabled=!live||!state?.incident_control_supported||!(state?.incident_control_version>=4)||!!state?.fault||incidentUI.busy);
  const message=$('.incident-composer .control-message');if(message)message.textContent=incidentUI.message;
  if(!pointerHeld&&!document.activeElement?.closest('[data-scenario-map]')){
   const container=$('[data-scenario-map]');if(container)container.innerHTML=map()+impactFeed(state,null,live);
