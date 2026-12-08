@@ -318,6 +318,27 @@ bool APortWorkingCrane::STSTransferClear(FVector Target,bool Landing) const
         FCollisionShape::MakeBox(Corridor.GetExtent()),Query);
 }
 
+bool APortWorkingCrane::SelectSTSTransferTarget(FVector Destination,FVector& Target) const
+{
+    Target=Destination;
+    if(STSTransferClear(Target)) return true;
+    // A diagonal reservation can include a neighbouring portal leg even when
+    // trolley travel followed by gantry travel clears it. Check the complete
+    // load and braking envelope for the trolley-only segment before moving.
+    const FVector From=Local(Observation.SpreaderPosition);
+    if(FMath::Abs(Destination.X-From.X)>STSProfile.LandingTolerance)
+    {
+        Target=FVector(Destination.X,From.Y,Destination.Z);
+        if(STSTransferClear(Target)) return true;
+    }
+    if(FMath::Abs(Destination.Y-From.Y)>STSProfile.LandingTolerance)
+    {
+        Target=FVector(From.X,Destination.Y,Destination.Z);
+        if(STSTransferClear(Target)) return true;
+    }
+    return false;
+}
+
 bool APortWorkingCrane::DestinationClear() const
 {
     const FVector Extent(120,IsValid(CargoActor)?CargoActor->ExternalDimensionsCm.Y*.5f-2.f:608.f,127.5);
@@ -540,6 +561,21 @@ void APortWorkingCrane::AdvanceStep(float Dt,bool bGlobalPaused)
     // Pick and lift the next ship box while the vehicle is away; hold it safely
     // above the dock until the returning AGV is stopped beneath the spreader.
     if (Stage==5 && !bDestinationReady) { MoveSTS(StageHoldTarget,Dt); return; }
+    if(bSTS && bCoordinatedSTSTravel && Stage==4 && bCarrying)
+    {
+        const FVector Measured=Local(Observation.SpreaderPosition);
+        const FVector Destination=Local(Slots[1-SourceSlot]);
+        FVector TravelTarget;
+        if(SelectSTSTransferTarget(FVector(Destination.X,Destination.Y,Measured.Z),TravelTarget) &&
+            FVector::Dist2D(TravelTarget,Destination)>STSProfile.LandingTolerance)
+        {
+            StageTime+=Dt;
+            if(StageTime>STSProfile.StageTimeout) { Stop(TEXT("STS transfer corridor remained obstructed")); return; }
+            MoveSTS(FVector(TravelTarget.X,TravelTarget.Y,SafeZ),Dt);
+            // Reaching this waypoint is not completion of the transfer stage.
+            return;
+        }
+    }
     if(bSTS && bCoordinatedSTSTravel && Stage==4 && !Observation.bCraneClear)
     {
         const FVector Hold=Local(Observation.SpreaderPosition);

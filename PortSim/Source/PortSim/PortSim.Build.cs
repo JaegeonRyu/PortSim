@@ -11,7 +11,9 @@ public class PortSim : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "ProceduralMeshComponent" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "UMG", "Slate", "SlateCore", "DesktopPlatform", "PhysicsCore", "Chaos", "Niagara" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "UMG", "Slate", "SlateCore", "PhysicsCore", "Chaos", "Niagara" });
+        if (Target.bBuildEditor) PrivateDependencyModuleNames.Add("DesktopPlatform");
+        else if (Target.Platform == UnrealTargetPlatform.Win64) PublicSystemLibraries.Add("Comdlg32.lib");
 
         // One authoritative reference in Document/STS; copy/stage it for packaged runs.
         string ProjectRoot = Path.GetFullPath(Path.Combine(ModuleDirectory, "../.."));

@@ -1,8 +1,15 @@
 #include "QuayCrane.h"
 #include "TerminalLayout.h"
 #include "Dom/JsonObject.h"
+#if WITH_EDITOR
 #include "DesktopPlatformModule.h"
 #include "IDesktopPlatform.h"
+#elif PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <commdlg.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -234,13 +241,31 @@ void APortSimHUD::LoadVesselInput(int32 Vessel,int32 Kind)
     auto* PC=GetOwningPlayerController();
     auto* C=PC?Cast<AQuayCrane>(PC->GetPawn()):nullptr;
     if(!C || !C->bUnifiedTerminal) return;
-    auto* Desktop=FDesktopPlatformModule::Get();
-    if(!Desktop) { VesselImportStatus=TEXT("파일 선택 창을 사용할 수 없습니다."); return; }
     TArray<FString> Files;
     const void* Parent=FSlateApplication::IsInitialized()?FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr):nullptr;
     const FString Folder=InputRoot()/(Kind?TEXT("Stowage"):TEXT("Operations"));
+#if WITH_EDITOR
+    auto* Desktop=FDesktopPlatformModule::Get();
+    if(!Desktop) { VesselImportStatus=TEXT("파일 선택 창을 사용할 수 없습니다."); return; }
     if(!Desktop->OpenFileDialog(Parent,Kind?TEXT("선내 적재도 불러오기"):TEXT("양하/선적 목록 불러오기"),
         Folder,TEXT(""),TEXT("CSV (*.csv)|*.csv"),0,Files) || Files.IsEmpty()) return;
+#elif PLATFORM_WINDOWS
+    WCHAR FileName[32768]={};
+    const FString NativeFolder=FPaths::ConvertRelativePathToFull(Folder).Replace(TEXT("/"),TEXT("\\"));
+    OPENFILENAMEW Dialog={};
+    Dialog.lStructSize=sizeof(Dialog);
+    Dialog.hwndOwner=(HWND)Parent;
+    Dialog.lpstrFilter=L"CSV (*.csv)\0*.csv\0\0";
+    Dialog.lpstrFile=FileName;
+    Dialog.nMaxFile=UE_ARRAY_COUNT(FileName);
+    Dialog.lpstrInitialDir=*NativeFolder;
+    Dialog.lpstrTitle=Kind?TEXT("선내 적재도 불러오기"):TEXT("양하/선적 목록 불러오기");
+    Dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(!GetOpenFileNameW(&Dialog)) return;
+    Files.Add(FileName);
+#else
+    VesselImportStatus=TEXT("파일 선택 창을 사용할 수 없습니다."); return;
+#endif
     FPortVesselInput Parsed; FString Error;
     if(!ParseInput(Files[0],Kind,Parsed,Error) || !C->ValidateVesselInput(Vessel,Parsed,Error))
     { VesselImportStatus=Error; return; }
