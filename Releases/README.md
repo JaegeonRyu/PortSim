@@ -1,5 +1,15 @@
 # PortSim v1.2.1 Windows x64 다운로드
 
+## 권장: 단일 ZIP 다운로드
+
+[PortSim 1.2.1 배포 버전 릴리스](https://github.com/JaegeonRyu/PortSim/releases/tag/v1.2.1)에서 **PortSim-v1.2.1-Windows-x64.zip** 한 개를 받으세요.
+
+[배포 ZIP 바로 다운로드](https://github.com/JaegeonRyu/PortSim/releases/download/v1.2.1/PortSim-v1.2.1-Windows-x64.zip)
+
+ZIP 전체를 압축 해제하고 **StartPortSim.cmd**를 실행하면 됩니다. 아래 분할 파일 복원 절차는 Git 저장소에 보관한 사본을 이용할 때만 필요합니다.
+
+## 대체: Git 저장소의 분할 ZIP 복원
+
 대시보드와 Node.js가 포함된 배포본입니다. Unreal Editor나 Node.js를 별도로 설치하지 않아도 됩니다.
 
 1. [패키징 브랜치 전체 ZIP](https://github.com/JaegeonRyu/PortSim/archive/refs/heads/codex/packaging-windows.zip)을 다운로드해 압축을 풉니다.
